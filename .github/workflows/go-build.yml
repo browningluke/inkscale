@@ -1,0 +1,44 @@
+name: Go build & publish
+permissions:
+  contents: write
+
+on:
+  workflow_dispatch:
+  push:
+    tags: [ 'v*.*.*' ]   # Publish semver tags as releases.
+    paths-ignore:
+      - "docs/**"
+      - ".github/**"
+      - ".idea/**"
+      - "*.md"
+      - ".gitignore"
+
+jobs:
+  build:
+    name: Publish binaries
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Go 1.24.x
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.24.x'
+
+      - name: Test
+        run: make test
+
+      - name: Cross-compile Go programs
+        run: |
+          set -eu -o pipefail
+          
+          make cross-build VERSION="${{ github.ref_name }}"
+          make dist VERSION="${{ github.ref_name }}"
+
+      - name: Upload archives to release
+        uses: svenstaro/upload-release-action@29e53e917877a24fad85510ded594ab3c9ca12de # 2.11.5
+        with:
+          file: dist/*.{zip,tar.gz}
+          tag: ${{ github.ref }}
+          overwrite: true
+          file_glob: true

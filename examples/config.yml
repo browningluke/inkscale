@@ -1,0 +1,23 @@
+# inkscale config: ~/.config/inkscale/config.yml ($XDG_CONFIG_HOME, or --config / $INKSCALE_CONFIG).
+# Every key is optional; these are the defaults. Flags (-m, -s, -q, -d) override them.
+
+realesrgan:
+  command: realesrgan-ncnn-vulkan   # path, or a name in PATH
+  models: ""                        # folder of .param/.bin files; "" = ./models next to the binary
+  gpu: auto                         # -g: GPU id(s), e.g. 0 or 0,1
+  tile: 0                           # -t: tile size, 0 = auto (lower it if the GPU runs out of memory)
+  threads: "1:2:2"                  # -j: load:proc:save threads
+
+model: realesr-animevideov3         # see `inkscale models`
+scale: 2                            # 2, 3 or 4 (realesrgan-x4plus* models: 4 only)
+
+# Pages realesrgan can't read are decoded to PNG first. {in} and {out} are replaced
+# with paths. Entries here are added to these two; a decoder binary is only needed
+# when a chapter has such pages.
+decoders:
+  .jxl:  {command: djxl,    args: ["{in}", "{out}"]}
+  .avif: {command: avifdec, args: ["{in}", "{out}"]}
+
+quality: 80                         # JPEG quality of the upscaled pages, 1–100
+workers: 0                          # pages decoded/encoded at once; 0 = CPU count
+dest: ""                            # write outputs here; "" = beside each original

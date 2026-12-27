@@ -1,0 +1,306 @@
+package core
+
+import (
+	"archive/zip"
+	"bytes"
+	"context"
+	"fmt"
+	"image"
+	"image/color"
+	"image/jpeg"
+	"image/png"
+	"io"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"testing"
+
+	"github.com/browningluke/inkscale/internal/config"
+	"github.com/browningluke/inkscale/internal/upscale"
+)
+
+// The test binary doubles as a fake realesrgan: -i dir -o dir, each image
+// becomes a PNG twice the size. FAKE_MODE=fail exits 1; drop skips one page.
+func TestMain(m *testing.M) {
+	if os.Getenv("INKSCALE_FAKE") != "" {
+		os.Exit(fakeRealesrgan(os.Args[1:]))
+	}
+	os.Exit(m.Run())
+}
+
+func fakeRealesrgan(args []string) int {
+	var in, out string
+	for i := 0; i+1 < len(args); i++ {
+		switch args[i] {
+		case "-i":
+			in = args[i+1]
+		case "-o":
+			out = args[i+1]
+		}
+	}
+	if os.Getenv("FAKE_MODE") == "fail" {
+		fmt.Fprintln(os.Stderr, "vkCreateInstance failed")
+		return 1
+	}
+	ents, _ := os.ReadDir(in)
+	for i, e := range ents {
+		if os.Getenv("FAKE_MODE") == "drop" && i == 0 {
+			continue
+		}
+		f, err := os.Open(filepath.Join(in, e.Name()))
+		if err != nil {
+			return 2
+		}
+		img, _, err := image.Decode(f)
+		f.Close()
+		if err != nil {
+			fmt.Fprintln(os.Stderr, e.Name(), err)
+			return 2
+		}
+		b := img.Bounds()
+		big := image.NewRGBA(image.Rect(0, 0, 2*b.Dx(), 2*b.Dy())) // realesrgan writes RGB
+		for y := range big.Bounds().Dy() {
+			for x := range big.Bounds().Dx() {
+				big.Set(x, y, img.At(b.Min.X+x/2, b.Min.Y+y/2))
+			}
+		}
+		o, _ := os.Create(filepath.Join(out, strings.TrimSuffix(e.Name(), filepath.Ext(e.Name()))+".png"))
+		png.Encode(o, big)
+		o.Close()
+	}
+	return 0
+}
+
+func grayPNG() []byte {
+	img := image.NewGray(image.Rect(0, 0, 8, 6))
+	img.SetGray(1, 1, color.Gray{200})
+	var b bytes.Buffer
+	png.Encode(&b, img)
+	return b.Bytes()
+}
+
+func colorJPG() []byte {
+	img := image.NewRGBA(image.Rect(0, 0, 8, 6))
+	img.Set(2, 2, color.RGBA{255, 0, 0, 255})
+	var b bytes.Buffer
+	jpeg.Encode(&b, img, nil)
+	return b.Bytes()
+}
+
+func writeCBZ(t *testing.T, path string, files map[string][]byte) {
+	t.Helper()
+	f, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	z := zip.NewWriter(f)
+	names := make([]string, 0, len(files))
+	for n := range files {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	for _, n := range names {
+		w, _ := z.Create(n)
+		w.Write(files[n])
+	}
+	z.Close()
+	f.Close()
+}
+
+func readCBZ(t *testing.T, path string) (names []string, files map[string][]byte) {
+	t.Helper()
+	z, err := zip.OpenReader(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer z.Close()
+	files = map[string][]byte{}
+	for _, f := range z.File {
+		rc, _ := f.Open()
+		b, _ := io.ReadAll(rc)
+		rc.Close()
+		names = append(names, f.Name)
+		files[f.Name] = b
+	}
+	return names, files
+}
+
+// newApp is an App using the fake realesrgan with a models dir holding
+// realesr-animevideov3 (2x–4x) and realesrgan-x4plus.
+func newApp(t *testing.T, mode string) *App {
+	t.Helper()
+	t.Setenv("INKSCALE_FAKE", "1")
+	t.Setenv("FAKE_MODE", mode)
+	models := t.TempDir()
+	for _, m := range []string{"realesr-animevideov3-x2", "realesr-animevideov3-x3", "realesr-animevideov3-x4", "realesrgan-x4plus"} {
+		os.WriteFile(filepath.Join(models, m+".param"), nil, 0o644)
+		os.WriteFile(filepath.Join(models, m+".bin"), nil, 0o644)
+	}
+	cfg := config.Default()
+	cfg.RealESRGAN.Command = os.Args[0]
+	cfg.RealESRGAN.Models = models
+	cfg.Workers = 2
+	cfg.Decoders[".jxl"] = config.Decoder{Command: "sh", Args: []string{"-c", `cp "$1" "$2"`, "sh", "{in}", "{out}"}}
+	if err := cfg.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	up, err := upscale.New(cfg.RealESRGAN)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &App{Cfg: cfg, Up: up, Out: io.Discard}
+}
+
+func TestUpscale(t *testing.T) {
+	a := newApp(t, "")
+	dir, _ := filepath.EvalSymlinks(t.TempDir()) // outputs use real paths
+	src := filepath.Join(dir, "Vol 1 (jxl).cbz")
+	files := map[string][]byte{"ComicInfo.xml": []byte("<ComicInfo/>"), "01.jpg": colorJPG(), "02.png": grayPNG(), "03.jxl": grayPNG()}
+	writeCBZ(t, src, files)
+	orig, _ := os.ReadFile(src)
+
+	res, err := a.Upscale(context.Background(), []string{dir}, Opts{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res) != 1 || res[0].Err != "" || res[0].Pages != 3 {
+		t.Fatalf("results = %+v", res)
+	}
+	want := filepath.Join(dir, "Vol 1 (2x) (realesr-animevideov3).cbz") // format tag dropped
+	if res[0].Output != want {
+		t.Fatalf("output = %s, want %s", res[0].Output, want)
+	}
+	names, got := readCBZ(t, want)
+	if strings.Join(names, ",") != "01.jpg,02.jpg,03.jpg,ComicInfo.xml" {
+		t.Fatalf("entries = %v", names)
+	}
+	for _, n := range []string{"01.jpg", "02.jpg", "03.jpg"} {
+		c, _, err := image.DecodeConfig(bytes.NewReader(got[n]))
+		if err != nil || c.Width != 16 || c.Height != 12 {
+			t.Errorf("%s: %+v %v, want 16×12", n, c, err)
+		}
+		if gray := c.ColorModel == color.GrayModel; gray != (n != "01.jpg") {
+			t.Errorf("%s: greyscale = %v", n, gray)
+		}
+	}
+	if string(got["ComicInfo.xml"]) != "<ComicInfo/>" {
+		t.Error("ComicInfo.xml changed")
+	}
+	if b, _ := os.ReadFile(src); !bytes.Equal(b, orig) {
+		t.Error("original changed")
+	}
+
+	// A re-run skips it: the output exists, and the output itself is tagged.
+	res, err = a.Upscale(context.Background(), []string{dir}, Opts{})
+	if err != nil || len(res) != 1 || !res[0].Skipped {
+		t.Fatalf("re-run = %+v, %v", res, err)
+	}
+}
+
+func TestUpscaleDir(t *testing.T) {
+	a := newApp(t, "")
+	dir := filepath.Join(t.TempDir(), "Chapter 1")
+	os.Mkdir(dir, 0o755)
+	os.WriteFile(filepath.Join(dir, "01.png"), grayPNG(), 0o644)
+	res, err := a.Upscale(context.Background(), []string{dir}, Opts{})
+	if err != nil || res[0].Err != "" {
+		t.Fatalf("%+v %v", res, err)
+	}
+	if _, err := os.Stat(filepath.Join(dir+" (2x) (realesr-animevideov3)", "01.jpg")); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestUpscaleFails(t *testing.T) {
+	for _, c := range []struct {
+		mode  string
+		files map[string][]byte
+		want  string
+	}{
+		{"fail", map[string][]byte{"01.jpg": colorJPG()}, "vkCreateInstance failed"},
+		{"drop", map[string][]byte{"01.jpg": colorJPG(), "02.jpg": colorJPG()}, "01.jpg: realesrgan wrote no output"},
+		{"", map[string][]byte{"01.heic": colorJPG()}, "no decoder for .heic"},
+		{"", map[string][]byte{"01.jpg": colorJPG(), "01.png": grayPNG()}, "would both become 01.jpg"},
+	} {
+		t.Run(c.want, func(t *testing.T) {
+			a := newApp(t, c.mode)
+			dir := t.TempDir()
+			src := filepath.Join(dir, "c.cbz")
+			writeCBZ(t, src, c.files)
+			res, err := a.Upscale(context.Background(), []string{src}, Opts{Remove: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(res[0].Err, c.want) {
+				t.Fatalf("error = %q, want %q", res[0].Err, c.want)
+			}
+			ents, _ := os.ReadDir(dir)
+			if len(ents) != 1 || ents[0].Name() != "c.cbz" { // no output, no .part, original kept despite --rm
+				t.Fatalf("dir holds %v", ents)
+			}
+		})
+	}
+}
+
+func TestRemove(t *testing.T) {
+	a := newApp(t, "")
+	dir := t.TempDir()
+	src := filepath.Join(dir, "c.zip")
+	writeCBZ(t, src, map[string][]byte{"01.jpg": colorJPG()})
+	res, err := a.Upscale(context.Background(), []string{src}, Opts{Remove: true})
+	if err != nil || !res[0].Removed {
+		t.Fatalf("%+v %v", res, err)
+	}
+	if _, err := os.Stat(src); !os.IsNotExist(err) {
+		t.Error("original still there")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "c (2x) (realesr-animevideov3).cbz")); err != nil {
+		t.Error(err)
+	}
+}
+
+func TestClash(t *testing.T) {
+	a := newApp(t, "")
+	dir := t.TempDir()
+	writeCBZ(t, filepath.Join(dir, "v.cbz"), map[string][]byte{"01.jpg": colorJPG()})
+	writeCBZ(t, filepath.Join(dir, "v (jxl).cbz"), map[string][]byte{"01.jpg": colorJPG()})
+	if _, err := a.Upscale(context.Background(), []string{dir}, Opts{}); err == nil || !strings.Contains(err.Error(), "would both be upscaled") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestModelCheck(t *testing.T) {
+	a := newApp(t, "")
+	for _, c := range []struct {
+		model string
+		scale int
+		want  string // "" = ok
+	}{
+		{"realesr-animevideov3", 2, ""},
+		{"realesr-animevideov3", 3, ""},
+		{"realesrgan-x4plus", 4, ""},
+		{"realesrgan-x4plus", 2, "supports 4x, not 2x"},
+		{"nope", 2, "available: realesr-animevideov3 (2x,3x,4x), realesrgan-x4plus (4x)"},
+	} {
+		err := a.Up.Check(c.model, c.scale)
+		if (c.want == "") != (err == nil) || (err != nil && !strings.Contains(err.Error(), c.want)) {
+			t.Errorf("Check(%s, %d) = %v, want %q", c.model, c.scale, err, c.want)
+		}
+	}
+}
+
+func TestUpscaled(t *testing.T) {
+	for name, want := range map[string]bool{
+		"Vol 1.cbz":                                   false,
+		"Vol 1 (jxl).cbz":                             false,
+		"Vol 1 (2x) (realesr-animevideov3).cbz":       true,
+		"Vol 1 (2x) (realesr-animevideov3) (jxl).cbz": true, // converted afterwards
+		"Chapter 1 (4x) (realesrgan-x4plus)":          true,
+		"Chapter 1 (Official)":                        false,
+	} {
+		if got := upscaled(name); got != want {
+			t.Errorf("upscaled(%q) = %v", name, got)
+		}
+	}
+}

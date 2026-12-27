@@ -1,0 +1,57 @@
+# Agent Instructions
+
+## Build Commands
+
+```bash
+go mod download && go mod verify   # dependencies
+make build                         # ./bin/inkscale (CGO disabled, static)
+make test                          # go vet + go test -race ./...
+make cross-build VERSION=v1.0.0    # dist/<os>-<arch>/ for darwin/linux × arm64/amd64
+make clean
+```
+
+The module targets **Go 1.24**; CI pins it. When adding dependencies, pin versions whose `go.mod` declares ≤ 1.24 (for example `GOTOOLCHAIN=go1.24.0 go get …`), or `go get` will raise the module's Go version. Use the same versions as mangathr where they overlap.
+
+Version info is injected with `-ldflags "-X main.version=… -X main.commit=…"`. `.github/workflows/go-build.yml` publishes release archives on `v*.*.*` tags. There is no Docker image: realesrgan needs a Vulkan GPU.
+
+## Architecture
+
+```
+cmd/inkscale/       Cobra root (upscale) + `models`. Thin: flags → config → core → render.
+internal/
+  config/           Load(path, required): YAML onto Default(), KnownFields (typos are errors), Validate() (also expands ~/).
+  upscale/          Upscaler: realesrgan binary + models dir (New, Models, Check, Run); Decode runs a config decoder.
+  core/             Upscale: find chapters → per chapter: pages → tmp/in (decode non-readable) → realesrgan → JPEG → .part → rename.
+                    chapter.go: findChapters/openChapter/writers, copied from mangathr's convert.
+  ui/               Line/PathLine (fit to terminal width), Progress, Confirm (y/N), JSON, Bytes.
+examples/           config.yml: every key with its default.
+```
+
+The pipeline for one chapter lives in `core.(*App).chapter`, in four steps. Pages go to temp files named `0001…`, not their own names, so hostile archive names never reach realesrgan or the filesystem. The original order is restored when the chapter is written. Pages are never all held in memory: volumes can be hundreds of MB.
+
+Chapters run one at a time, because realesrgan uses the whole GPU. `workers` bounds the decoding and JPEG encoding of pages within a chapter.
+
+Progress lines put the fixed-width parts (status, counts, sizes) first and the name last, and go through `ui.Line` (or `ui.PathLine` for paths). That way only the name is shortened to the terminal width; off a terminal nothing is cut. Errors get their own line, in full.
+
+Errors are plain `error`s returned up to `main`, which prints them and exits 1 (130 on interrupt). Chapter failures are reported per chapter and turn into exit 1 at the end. Never call `os.Exit` below `main`.
+
+## Invariants
+
+- **Output name:** `<stem> (<N>x) (<model>)` (+ `.cbz` for archives). This is the tag mangatools used, and `upscaled()` uses it to leave tagged chapters out. Changing it makes existing libraries get upscaled twice.
+- **Format tag:** a trailing format tag (`(jxl)`, `(avif)`, `(webp)`; mangathr's `{converted}` block) is dropped from the output name, because the pages become JPEG.
+- **Originals:** never modified. `--rm` deletes one only after its output has been renamed into place.
+- **Tool knowledge:** realesrgan's CLI flags live only in `upscale.Run`, and the model-file naming (`<model>-x<N>.param`, or plain = 4x) only in `upscale.Models`.
+
+## Extending
+
+- **New page format:** add a default entry to `Decoders` in `config.Default()` (and to `examples/config.yml`) if a common CLI decoder exists. Users can add their own in config.
+- **New output format** (e.g. WebP or PNG pages): add it to `encode` in `core.go` and a config key. Keep JPEG the default.
+
+## Conventions
+
+- Prefer the stdlib. Don't add a dependency for something a few lines can do.
+- Tests: `core` fakes realesrgan by re-executing the test binary (`INKSCALE_FAKE`; see `TestMain`) and fakes decoders with `sh -c`. Run `make test` before committing.
+
+## Keeping This File Up-to-Date
+
+Update this file when you change the build, config loading, the output naming or the pipeline, or when you add an extension point. Stale instructions are worse than none.
