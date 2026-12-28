@@ -33,7 +33,11 @@ func findChapters(paths []string, follow bool) ([]string, error) {
 	walked, found := map[string]bool{}, map[string]bool{} // real paths
 	var walk func(root string) error
 	walk = func(root string) error {
-		real, err := filepath.EvalSymlinks(root)
+		abs, err := filepath.Abs(root) // "." would otherwise name its output ". (2x) …"
+		if err != nil {
+			return err
+		}
+		real, err := filepath.EvalSymlinks(abs)
 		if err != nil {
 			return err
 		}
@@ -69,7 +73,7 @@ func findChapters(paths []string, follow bool) ([]string, error) {
 				}
 				return nil
 			}
-			if hasImages(p) {
+			if isChapterDir(p) {
 				add()
 				return fs.SkipDir
 			}
@@ -91,14 +95,22 @@ func skip(d fs.DirEntry) error {
 	return nil
 }
 
-func hasImages(dir string) bool {
+// isChapterDir reports whether dir is a chapter of loose images: it has images
+// directly inside and no archives. A folder holding archives is a series or
+// library folder, even with a cover.jpg beside its volumes.
+func isChapterDir(dir string) bool {
 	ents, _ := os.ReadDir(dir)
+	images := false
 	for _, e := range ents {
-		if !e.IsDir() && isImage(e.Name()) {
-			return true
+		switch {
+		case e.IsDir():
+		case isArchive(e.Name()):
+			return false
+		case isImage(e.Name()):
+			images = true
 		}
 	}
-	return false
+	return images
 }
 
 // displayDir shows dir relative to the working directory when it's inside it.

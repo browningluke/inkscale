@@ -364,3 +364,23 @@ func TestModelsDirName(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+// A series folder with a cover beside its volumes is searched, not upscaled as
+// one chapter; "." works as a path.
+func TestFindSeriesFolder(t *testing.T) {
+	dir, _ := filepath.EvalSymlinks(t.TempDir())
+	os.WriteFile(filepath.Join(dir, "cover.jpg"), colorJPG(), 0o644)
+	writeCBZ(t, filepath.Join(dir, "Vol 1.cbz"), map[string][]byte{"01.jpg": colorJPG()})
+	ch := filepath.Join(dir, "Chapter 2")
+	os.Mkdir(ch, 0o755)
+	os.WriteFile(filepath.Join(ch, "01.png"), greyPNGBytes(), 0o644)
+	t.Chdir(dir)
+	got, err := findChapters([]string{"."}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{filepath.Join(dir, "Chapter 2"), filepath.Join(dir, "Vol 1.cbz")}
+	if strings.Join(got, "|") != strings.Join(want, "|") {
+		t.Fatalf("found %v, want %v", got, want)
+	}
+}
