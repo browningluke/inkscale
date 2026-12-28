@@ -1,0 +1,98 @@
+name: docker build
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ "main" ]
+    tags: [ 'v*.*.*' ]   # Publish semver tags as releases.
+    paths-ignore:
+      - ".github/**"
+      - "examples/**"
+      - "*.md"
+      - ".gitignore"
+
+env:
+  IMAGE: ghcr.io/${{ github.repository }}
+
+# One image, linux/amd64 only (upscayl-bin has no linux/arm64 build):
+#   :latest  :X.Y.Z  :X.Y  only on a release tag;  :main  :sha-abc1234  on every push.
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Docker buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Log in to the Github Container registry
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract Docker metadata
+        id: meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        with:
+          images: ${{ env.IMAGE }}
+          tags: |
+            type=ref,event=branch
+            type=sha
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=raw,value=latest,enable=${{ startsWith(github.ref, 'refs/tags/') }}
+          flavor: |
+            latest=false
+
+      - name: Build image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: docker/build/Dockerfile
+          build-args: VERSION=${{ github.ref_name }}
+          platforms: linux/amd64
+          load: true
+          tags: inkscale:smoke
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      # A real upscale on the runner's CPU (Mesa lavapipe; no GPU here): a JXL page
+      # (decoded by djxl) and a PNG page, written as JXL by cjxl.
+      - name: Smoke test
+        run: |
+          set -eu
+          mkdir smoke && cd smoke
+          python3 -c '
+          w, h = 96, 64
+          px = bytes((x * 255 // w) for y in range(h) for x in range(w))
+          open("p.pgm", "wb").write(b"P5 %d %d 255\n" % (w, h) + px)'
+          run() { docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/data" "$@"; }
+          run --entrypoint cjxl inkscale:smoke p.pgm 01.jxl
+          run --entrypoint djxl inkscale:smoke 01.jxl 02.png
+          zip -0 "Chapter 1.cbz" 01.jxl 02.png
+          time run inkscale:smoke .
+          out="Chapter 1 (2x) (realesr-animevideov3) (jxl).cbz"
+          unzip -l "$out"
+          [ "$(unzip -Z1 "$out" | sort | tr '\n' ' ')" = "01.jxl 02.jxl " ]
+          unzip -o "$out" 01.jxl -d up
+          run --entrypoint djxl inkscale:smoke up/01.jxl up/01.pgm
+          head -c 15 up/01.pgm | tr '\n' ' ' | grep -q '^P5 192 128 ' # 96×64 → 2×
+
+      - name: Push image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: docker/build/Dockerfile
+          build-args: VERSION=${{ github.ref_name }}
+          platforms: linux/amd64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha

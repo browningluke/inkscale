@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"net"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -213,6 +214,7 @@ func modelsCmd(f *flags) *cobra.Command {
 
 func compareCmd(f *flags) *cobra.Command {
 	var port int
+	var host string
 	var noOpen bool
 	cmd := &cobra.Command{
 		Use:   "compare <original> [upscaled]",
@@ -223,7 +225,7 @@ Without [upscaled], the output inkscale would write for <original> (with the
 current config and -m/-s/-f/-d flags) is used. Pages are decoded ahead of time,
 so switching between the two versions is instant: flicker, blink, side by side
 or a difference heatmap, with the original stretched to the upscaled size.
-Press ? on the page for keys. Serves on 127.0.0.1 until Ctrl-C.`,
+Press ? on the page for keys. Serves on 127.0.0.1 (see --host) until Ctrl-C.`,
 		Args: cobra.RangeArgs(1, 2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			cfg, err := loadConfig(*f)
@@ -243,7 +245,10 @@ Press ? on the page for keys. Serves on 127.0.0.1 until Ctrl-C.`,
 				return err
 			}
 			defer c.Close()
-			return c.Serve(cmd.Context(), port, func(url string) {
+			if ip := net.ParseIP(host); ip == nil || !ip.IsLoopback() {
+				fmt.Fprintf(os.Stderr, "note: listening on %s, so other machines that can reach it can view these pages\n", host)
+			}
+			return c.Serve(cmd.Context(), host, port, func(url string) {
 				fmt.Printf("Comparing\n  %s\n  %s\nat %s (Ctrl-C to stop)\n", c.Original, c.Upscaled, url)
 				if !noOpen {
 					openBrowser(url)
@@ -252,6 +257,7 @@ Press ? on the page for keys. Serves on 127.0.0.1 until Ctrl-C.`,
 		},
 	}
 	cmd.Flags().IntVar(&port, "port", 0, "port to serve on (default: any free one)")
+	cmd.Flags().StringVar(&host, "host", "127.0.0.1", "address to serve on; 0.0.0.0 inside a container (with -p)")
 	cmd.Flags().BoolVar(&noOpen, "no-open", false, "don't open the browser")
 	return cmd
 }

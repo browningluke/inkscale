@@ -37,6 +37,33 @@ inkscale.
 
 Check the setup with `inkscale models`.
 
+### Docker
+
+`ghcr.io/browningluke/inkscale` (linux/amd64) contains inkscale, upscayl-bin, the Real-ESRGAN
+models, libjxl and the Vulkan drivers, so no setup is needed. Mount your library at `/data`:
+
+```sh
+# NVIDIA: needs the NVIDIA Container Toolkit on the host
+docker run --rm --gpus all -v ~/manga:/data ghcr.io/browningluke/inkscale "Series"
+
+# AMD or Intel: pass the GPU's device nodes (Mesa's RADV/ANV drivers are in the image)
+docker run --rm --device /dev/dri -v ~/manga:/data ghcr.io/browningluke/inkscale "Series"
+```
+
+- **Without a GPU:** it falls back to Mesa's lavapipe on the CPU. That works, but it's far
+  slower, and it needs a CPU with AVX/F16C.
+- **macOS:** Docker Desktop on a Mac gives containers no GPU and emulates an x86 CPU without
+  those features, so use the native binary there.
+- **File ownership:** the container runs as root. To write files as yourself, add
+  `--user "$(id -u):$(id -g)"`, plus `--group-add "$(getent group render | cut -d: -f3)"` with
+  `/dev/dri`.
+- **Config:** put a config at `/config/inkscale/config.yml` by mounting a folder at `/config`.
+- **compare:** publish a port and listen on all addresses:
+  ```sh
+  docker run --rm -p 8080:8080 -v ~/manga:/data ghcr.io/browningluke/inkscale \
+    compare "Vol 01 (jxl).cbz" --host 0.0.0.0 --port 8080 --no-open    # then open http://localhost:8080
+  ```
+
 ## Usage
 
 ```sh

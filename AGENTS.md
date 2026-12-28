@@ -12,7 +12,7 @@ make clean
 
 The module targets **Go 1.24**; CI pins it. When adding dependencies, pin versions whose `go.mod` declares ≤ 1.24 (for example `GOTOOLCHAIN=go1.24.0 go get …`), or `go get` will raise the module's Go version. Use the same versions as mangathr where they overlap.
 
-`make build` also rebuilds when `*.html` changes (embedded files). Version info is injected with `-ldflags "-X main.version=… -X main.commit=…"`. `.github/workflows/go-build.yml` publishes release archives on `v*.*.*` tags. There is no Docker image: realesrgan needs a Vulkan GPU.
+`make build` also rebuilds when `*.html` changes (embedded files). Version info is injected with `-ldflags "-X main.version=… -X main.commit=…"`. `.github/workflows/go-build.yml` publishes release archives on `v*.*.*` tags. Docker: `docker/build/Dockerfile` makes one linux/amd64 image (upscayl-bin has no linux/arm64 build). It contains inkscale, upscayl-bin and the Real-ESRGAN models, both downloaded with pinned checksums, plus libjxl-tools and the Vulkan loader with Mesa drivers: radv/anv for `--device /dev/dri`, lavapipe as the CPU fallback. NVIDIA's driver comes from the NVIDIA Container Toolkit (`--gpus all`). `.github/workflows/docker-publish.yml` builds it and runs a real upscale on the runner's CPU before pushing to ghcr.io: `:main`/`:sha-…` on every push, `:latest`/`:X.Y.Z` on release tags. Lavapipe crashes under Docker Desktop's x86 emulation on Apple Silicon (no AVX/F16C), so test the image on x86, or rely on CI. Bumping upscayl-bin or the models means changing the version and checksum ARGs together.
 
 ## Architecture
 

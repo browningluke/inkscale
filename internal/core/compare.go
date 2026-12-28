@@ -117,10 +117,10 @@ func pages(entries []entry) []*entry {
 
 func stem(name string) string { return strings.TrimSuffix(name, filepath.Ext(name)) }
 
-// Serve listens on 127.0.0.1 (port 0 = any free one) and calls ready with the
+// Serve listens on host:port (port 0 = any free one) and calls ready with the
 // URL once it accepts connections. It returns when ctx ends.
-func (c *Comparer) Serve(ctx context.Context, port int, ready func(url string)) error {
-	ln, err := net.Listen("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
+func (c *Comparer) Serve(ctx context.Context, host string, port int, ready func(url string)) error {
+	ln, err := net.Listen("tcp", net.JoinHostPort(host, strconv.Itoa(port)))
 	if err != nil {
 		return err
 	}
@@ -136,7 +136,12 @@ func (c *Comparer) Serve(ctx context.Context, port int, ready func(url string)) 
 		<-ctx.Done()
 		srv.Close()
 	}()
-	ready("http://" + ln.Addr().String() + "/")
+	addr := ln.Addr().(*net.TCPAddr)
+	shown := addr.String()
+	if addr.IP.IsUnspecified() { // 0.0.0.0 or ::: this machine is reachable as localhost
+		shown = net.JoinHostPort("localhost", strconv.Itoa(addr.Port))
+	}
+	ready("http://" + shown + "/")
 	if err := srv.Serve(ln); !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}

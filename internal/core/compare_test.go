@@ -19,7 +19,7 @@ func serve(t *testing.T, c *Comparer) string {
 	ctx, cancel := context.WithCancel(context.Background())
 	urls := make(chan string, 1)
 	done := make(chan error, 1)
-	go func() { done <- c.Serve(ctx, 0, func(u string) { urls <- u }) }()
+	go func() { done <- c.Serve(ctx, "127.0.0.1", 0, func(u string) { urls <- u }) }()
 	t.Cleanup(func() {
 		cancel()
 		if err := <-done; err != nil {
