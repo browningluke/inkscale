@@ -112,8 +112,8 @@ func (u *Upscaler) Run(ctx context.Context, in, out, model string, scale int) er
 	return run(ctx, u.bin, args)
 }
 
-// Decode runs d to turn the page at in into a PNG at out.
-func Decode(ctx context.Context, d config.Decoder, in, out string) error {
+// Exec runs tool to turn the file at in into out (a decoder or the JXL encoder).
+func Exec(ctx context.Context, d config.Tool, in, out string) error {
 	r := strings.NewReplacer("{in}", in, "{out}", out)
 	args := make([]string, len(d.Args))
 	for i, a := range d.Args {

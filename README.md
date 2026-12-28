@@ -43,6 +43,7 @@ inkscale ~/manga/Series --rm               # delete each original once its upsca
 |---|---|
 | `-m, --model` | model (`inkscale models` lists them) |
 | `-s, --scale` | 2, 3 or 4 |
+| `-f, --format` | `jpg` (default) or `jxl`: JPEG XL pages, encoded with `cjxl` |
 | `-q, --quality` | JPEG quality of the output pages (default 80) |
 | `-d, --dest` | output folder (default: beside each original) |
 | `--rm` | delete each original after its upscale is written. It asks first; `-y` skips the question, and is required when not in a terminal. |
@@ -85,10 +86,36 @@ The upstream zip includes:
 | `realesrgan-x4plus-anime` | 4x | slower, sharper on illustrations |
 | `realesrgan-x4plus` | 4x | general photos |
 
-### Afterwards: JPEG XL
+### Page format: JPEG or JPEG XL
 
-Upscaled pages are JPEG. To store them as JPEG XL losslessly (about 20% smaller, and
-byte-for-byte reversible), run mangathr's converter with `--rename`, which appends ` (jxl)`:
+With `-f jxl` (or `format: jxl`), pages are encoded straight from realesrgan's lossless output
+with `cjxl` (`brew install jpeg-xl`), into `<name> (2x) (<model>) (jxl).cbz`. Tune it with
+`jxl.args`; `-d` is the distance: 0 = lossless, 1 = visually lossless, higher = smaller.
+
+On a 19-page chapter (12.0 MB of source JPEGs) upscaled 2×, scored with
+[SSIMULACRA 2](https://github.com/cloudinary/ssimulacra2) against realesrgan's lossless output
+(90+ looks identical, 80+ is very high quality):
+
+| Pages | Size | Score (mean / worst page) | Time |
+|---|---|---|---|
+| JPEG q80 (default) | 17.8 MB | 83.6 / 79.9 | 13s |
+| JPEG q80, then `mangathr convert` | 13.9 MB | 83.6 / 79.9 | 13s + convert |
+| JPEG q90 | 23.9 MB | 87.3 / 84.8 | 13s |
+| JXL `-d 0` (lossless) | 29.5 MB | 100 | 22s |
+| JXL `-d 1` (default for jxl) | 16.2 MB | 87.9 / 87.0 | 22s |
+| JXL `-d 1.5` | 13.1 MB | 86.4 / 84.8 | 20s |
+| JXL `-d 2` | 11.1 MB | 83.8 / 81.3 | 22s |
+| JXL `-d 3` | 8.7 MB | 80.3 / 76.4 | 25s |
+| JXL `-d 1 -e 9` | 14.8 MB | 87.3 / 86.0 | 82s |
+
+At the same quality JXL is about a third smaller than JPEG: `-d 2` matches JPEG q80 at 38%
+less, and `-d 1` beats JPEG q90 at 32% less. The catch is that a lossy JXL can't be turned back
+into a JPEG, while `mangathr convert`'s JXL can.
+
+### Afterwards: JPEG XL from JPEG pages
+
+To store JPEG pages as JPEG XL losslessly (about 20% smaller, and byte-for-byte reversible),
+run mangathr's converter with `--rename`, which appends ` (jxl)`:
 
 ```sh
 mangathr convert --rename ~/manga/Series

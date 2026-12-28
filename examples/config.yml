@@ -18,6 +18,10 @@ decoders:
   .jxl:  {command: djxl,    args: ["{in}", "{out}"]}
   .avif: {command: avifdec, args: ["{in}", "{out}"]}
 
-quality: 80                         # JPEG quality of the upscaled pages, 1–100
+format: jpg                         # page format written: jpg, or jxl (JPEG XL, via jxl.command)
+quality: 80                         # JPEG quality, 1–100 (format: jpg)
+jxl:                                # format: jxl — {in} is a PNG, {out} the .jxl page
+  command: cjxl
+  args: ["-d", "1", "-e", "7", "--num_threads=1", "{in}", "{out}"]   # -d: 0 = lossless, 1 ≈ visually lossless, higher = smaller
 workers: 0                          # pages decoded/encoded at once; 0 = CPU count
 dest: ""                            # write outputs here; "" = beside each original

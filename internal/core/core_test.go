@@ -72,7 +72,7 @@ func fakeRealesrgan(args []string) int {
 	return 0
 }
 
-func grayPNG() []byte {
+func greyPNGBytes() []byte {
 	img := image.NewGray(image.Rect(0, 0, 8, 6))
 	img.SetGray(1, 1, color.Gray{200})
 	var b bytes.Buffer
@@ -153,7 +153,7 @@ func newApp(t *testing.T, mode string) *App {
 	cfg.RealESRGAN.Command = os.Args[0]
 	cfg.RealESRGAN.Models = models
 	cfg.Workers = 2
-	cfg.Decoders[".jxl"] = config.Decoder{Command: "sh", Args: []string{"-c", `cp "$1" "$2"`, "sh", "{in}", "{out}"}}
+	cfg.Decoders[".jxl"] = config.Tool{Command: "sh", Args: []string{"-c", `cp "$1" "$2"`, "sh", "{in}", "{out}"}}
 	if err := cfg.Validate(); err != nil {
 		t.Fatal(err)
 	}
@@ -168,7 +168,7 @@ func TestUpscale(t *testing.T) {
 	a := newApp(t, "")
 	dir, _ := filepath.EvalSymlinks(t.TempDir()) // outputs use real paths
 	src := filepath.Join(dir, "Vol 1 (jxl).cbz")
-	files := map[string][]byte{"ComicInfo.xml": []byte("<ComicInfo/>"), "01.jpg": colorJPG(), "02.png": grayPNG(), "03.jxl": grayPNG(), "04.jpg": greyRGBJPG()}
+	files := map[string][]byte{"ComicInfo.xml": []byte("<ComicInfo/>"), "01.jpg": colorJPG(), "02.png": greyPNGBytes(), "03.jxl": greyPNGBytes(), "04.jpg": greyRGBJPG()}
 	writeCBZ(t, src, files)
 	orig, _ := os.ReadFile(src)
 
@@ -214,7 +214,7 @@ func TestUpscaleDir(t *testing.T) {
 	a := newApp(t, "")
 	dir := filepath.Join(t.TempDir(), "Chapter 1")
 	os.Mkdir(dir, 0o755)
-	os.WriteFile(filepath.Join(dir, "01.png"), grayPNG(), 0o644)
+	os.WriteFile(filepath.Join(dir, "01.png"), greyPNGBytes(), 0o644)
 	res, err := a.Upscale(context.Background(), []string{dir}, Opts{})
 	if err != nil || res[0].Err != "" {
 		t.Fatalf("%+v %v", res, err)
@@ -233,7 +233,7 @@ func TestUpscaleFails(t *testing.T) {
 		{"fail", map[string][]byte{"01.jpg": colorJPG()}, "vkCreateInstance failed"},
 		{"drop", map[string][]byte{"01.jpg": colorJPG(), "02.jpg": colorJPG()}, "01.jpg: realesrgan wrote no output"},
 		{"", map[string][]byte{"01.heic": colorJPG()}, "no decoder for .heic"},
-		{"", map[string][]byte{"01.jpg": colorJPG(), "01.png": grayPNG()}, "would both become 01.jpg"},
+		{"", map[string][]byte{"01.jpg": colorJPG(), "01.png": greyPNGBytes()}, "would both become 01.jpg"},
 	} {
 		t.Run(c.want, func(t *testing.T) {
 			a := newApp(t, c.mode)
@@ -314,5 +314,37 @@ func TestUpscaled(t *testing.T) {
 		if got := upscaled(name); got != want {
 			t.Errorf("upscaled(%q) = %v", name, got)
 		}
+	}
+}
+
+// format: jxl hands each page to jxl.command (faked: copy the PNG), grey pages as grey PNGs.
+func TestUpscaleJXL(t *testing.T) {
+	a := newApp(t, "")
+	a.Cfg.Format = "jxl"
+	a.Cfg.JXL = config.Tool{Command: "sh", Args: []string{"-c", `cp "$1" "$2"`, "sh", "{in}", "{out}"}}
+	dir, _ := filepath.EvalSymlinks(t.TempDir())
+	src := filepath.Join(dir, "Vol 2 (jxl).cbz")
+	writeCBZ(t, src, map[string][]byte{"01.jpg": colorJPG(), "02.jpg": greyRGBJPG()})
+	res, err := a.Upscale(context.Background(), []string{src}, Opts{})
+	if err != nil || res[0].Err != "" {
+		t.Fatalf("%+v %v", res, err)
+	}
+	if want := filepath.Join(dir, "Vol 2 (2x) (realesr-animevideov3) (jxl).cbz"); res[0].Output != want {
+		t.Fatalf("output = %s, want %s", res[0].Output, want)
+	}
+	names, got := readCBZ(t, res[0].Output)
+	if strings.Join(names, ",") != "01.jxl,02.jxl" {
+		t.Fatalf("entries = %v", names)
+	}
+	for n, gray := range map[string]bool{"01.jxl": false, "02.jxl": true} {
+		c, _, err := image.DecodeConfig(bytes.NewReader(got[n])) // the fake "JXL" is the encoder's PNG input
+		if err != nil || (c.ColorModel == color.GrayModel) != gray || c.Width != 16 {
+			t.Errorf("%s: %+v %v, want grey=%v at 16px", n, c, err, gray)
+		}
+	}
+	// A re-run skips the original and leaves the tagged output out.
+	res, err = a.Upscale(context.Background(), []string{dir}, Opts{})
+	if err != nil || len(res) != 1 || !res[0].Skipped {
+		t.Fatalf("re-run = %+v, %v", res, err)
 	}
 }

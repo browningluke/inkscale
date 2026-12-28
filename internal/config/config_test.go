@@ -32,9 +32,11 @@ func TestLoad(t *testing.T) {
 	}
 
 	for in, want := range map[string]string{
-		"scael: 4\n":   "field scael not found",
-		"quality: 0\n": "quality 0",
-		"scale: 5\n":   "scale 5",
+		"scael: 4\n":                             "field scael not found",
+		"quality: 0\n":                           "quality 0",
+		"scale: 5\n":                             "scale 5",
+		"format: png\n":                          "format \"png\"",
+		"jxl: {command: cjxl, args: ['{in}']}\n": "jxl needs a command",
 		"decoders:\n  .jxl: {command: djxl, args: ['{in}']}\n":         "must contain {in} and {out}",
 		"decoders:\n  jxl: {command: djxl, args: ['{in}', '{out}']}\n": "must start with '.'",
 	} {

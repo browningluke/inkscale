@@ -20,7 +20,7 @@ Version info is injected with `-ldflags "-X main.version=… -X main.commit=…"
 cmd/inkscale/       Cobra root (upscale) + `models`. Thin: flags → config → core → render.
 internal/
   config/           Load(path, required): YAML onto Default(), KnownFields (typos are errors), Validate() (also expands ~/).
-  upscale/          Upscaler: realesrgan binary + models dir (New, Models, Check, Run); Decode runs a config decoder.
+  upscale/          Upscaler: realesrgan binary + models dir (New, Models, Check, Run); Exec runs a config.Tool (decoders, cjxl).
   core/             Upscale: find chapters → per chapter: pages → tmp/in (decode non-readable) → realesrgan → JPEG → .part → rename.
                     chapter.go: findChapters/openChapter/writers, copied from mangathr's convert.
   ui/               Line/PathLine (fit to terminal width), Progress, Confirm (y/N), JSON, Bytes.
@@ -38,7 +38,7 @@ Errors are plain `error`s returned up to `main`, which prints them and exits 1 (
 ## Invariants
 
 - **Output name:** `<stem> (<N>x) (<model>)` (+ `.cbz` for archives). This is the tag mangatools used, and `upscaled()` uses it to leave tagged chapters out. Changing it makes existing libraries get upscaled twice.
-- **Format tag:** a trailing format tag (`(jxl)`, `(avif)`, `(webp)`; mangathr's `{converted}` block) is dropped from the output name, because the pages become JPEG.
+- **Format tag:** a trailing format tag (`(jxl)`, `(avif)`, `(webp)`; mangathr's `{converted}` block) is dropped from the input's name, because the pages are re-encoded. With `format: jxl` the output gets ` (jxl)` after the upscale tag, as mangathr would tag it.
 - **Originals:** never modified. `--rm` deletes one only after its output has been renamed into place.
 - **Greyscale pages** (`gray.go`): a page counts as grey only if every pixel is exactly neutral, so the 1-channel output loses nothing. Grey JPEGs go through `lumaOnlyDQT`, because Go's encoder writes an unused chroma table that makes libjxl refuse lossless recompression, which would break `mangathr convert` on inkscale's output. Keep that step.
 - **Tool knowledge:** realesrgan's CLI flags live only in `upscale.Run`, and the model-file naming (`<model>-x<N>.param`, or plain = 4x) only in `upscale.Models`.
@@ -46,7 +46,7 @@ Errors are plain `error`s returned up to `main`, which prints them and exits 1 (
 ## Extending
 
 - **New page format:** add a default entry to `Decoders` in `config.Default()` (and to `examples/config.yml`) if a common CLI decoder exists. Users can add their own in config.
-- **New output format** (e.g. WebP or PNG pages): add it to `encode` in `core.go` and a config key. Keep JPEG the default.
+- **New output format** (e.g. AVIF pages): add it to `App.encode` in `core.go` (an external `config.Tool` like `jxl`), to the `format` check in `config.Validate`, and to the tag in `Output`. Keep JPEG the default.
 
 ## Conventions
 

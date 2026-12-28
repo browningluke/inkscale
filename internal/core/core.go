@@ -10,9 +10,10 @@ import (
 	"image"
 	"image/draw"
 	"image/jpeg"
-	_ "image/png"
+	"image/png"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -70,6 +71,9 @@ func (a *App) Output(path string) string {
 	}
 	stem = formatRe.ReplaceAllString(stem, "")
 	name := fmt.Sprintf("%s (%dx) (%s)", stem, a.Cfg.Scale, a.Cfg.Model)
+	if a.Cfg.Format == "jxl" {
+		name += " (jxl)" // as mangathr's {converted} block would tag it
+	}
 	if !isDir {
 		name += ".cbz"
 	}
@@ -101,6 +105,9 @@ func (a *App) workers() int {
 func (a *App) Upscale(ctx context.Context, paths []string, o Opts) ([]Result, error) {
 	if err := a.Up.Check(a.Cfg.Model, a.Cfg.Scale); err != nil {
 		return nil, err
+	}
+	if _, err := exec.LookPath(a.Cfg.JXL.Command); a.Cfg.Format == "jxl" && err != nil {
+		return nil, fmt.Errorf("jxl.command: %q not found (install libjxl, e.g. brew install jpeg-xl)", a.Cfg.JXL.Command)
 	}
 	if a.Cfg.Dest != "" {
 		if err := os.MkdirAll(a.Cfg.Dest, 0o755); err != nil {
@@ -275,10 +282,10 @@ func (a *App) chapter(ctx context.Context, path, out string, r *Result) (err err
 				return fmt.Errorf("%s: no decoder for %s pages (add one under decoders)", e.name, ext(e.name))
 			}
 		}
-		if prev, ok := names[jpgName(e.name)]; ok {
-			return fmt.Errorf("%s and %s would both become %s", prev, e.name, jpgName(e.name))
+		if prev, ok := names[a.pageName(e.name)]; ok {
+			return fmt.Errorf("%s and %s would both become %s", prev, e.name, a.pageName(e.name))
 		}
-		names[jpgName(e.name)] = e.name
+		names[a.pageName(e.name)] = e.name
 		pages = append(pages, &page{entry: e, id: fmt.Sprintf("%04d", len(pages)+1)})
 		r.Before += e.size
 	}
@@ -322,7 +329,7 @@ func (a *App) chapter(ctx context.Context, path, out string, r *Result) (err err
 				return err
 			}
 			dst = filepath.Join(in, p.id+".png")
-			if err := upscale.Decode(ctx, a.Cfg.Decoders[e], src, dst); err != nil {
+			if err := upscale.Exec(ctx, a.Cfg.Decoders[e], src, dst); err != nil {
 				return fmt.Errorf("%s: %w", p.name, err)
 			}
 			os.Remove(src)
@@ -370,17 +377,17 @@ func (a *App) chapter(ctx context.Context, path, out string, r *Result) (err err
 		}
 	}
 
-	// 3. up/0001.png → enc/0001.jpg.
+	// 3. up/0001.png → enc/0001.<format>.
 	err = a.each(ctx, pages, func(ctx context.Context, p *page) error {
 		defer bar.Add(1)
-		b, err := encode(filepath.Join(up, p.id+".png"), p.gray, a.Cfg.Quality)
+		err := a.encode(ctx, filepath.Join(up, p.id+".png"), filepath.Join(enc, p.id+"."+a.Cfg.Format), p.gray)
 		if errors.Is(err, os.ErrNotExist) {
 			return fmt.Errorf("%s: realesrgan wrote no output", p.name)
 		}
 		if err != nil {
 			return fmt.Errorf("%s: %w", p.name, err)
 		}
-		return os.WriteFile(filepath.Join(enc, p.id+".jpg"), b, 0o600)
+		return nil
 	})
 	if err != nil {
 		return err
@@ -398,12 +405,12 @@ func (a *App) chapter(ctx context.Context, path, out string, r *Result) (err err
 		}
 	}()
 	for _, p := range pages {
-		b, err := os.ReadFile(filepath.Join(enc, p.id+".jpg"))
+		b, err := os.ReadFile(filepath.Join(enc, p.id+"."+a.Cfg.Format))
 		if err != nil {
 			return errors.Join(err, wr.Close())
 		}
 		r.After += int64(len(b))
-		if err := wr.Add(jpgName(p.name), b); err != nil {
+		if err := wr.Add(a.pageName(p.name), b); err != nil {
 			return errors.Join(err, wr.Close())
 		}
 	}
@@ -440,12 +447,44 @@ func (a *App) each(ctx context.Context, pages []*page, fn func(context.Context, 
 	return g.Wait()
 }
 
-// jpgName is a page's name in the output: same folder and stem, .jpg.
-func jpgName(name string) string {
-	return strings.TrimSuffix(name, filepath.Ext(name)) + ".jpg"
+// pageName is a page's name in the output: same folder and stem, the output format's extension.
+func (a *App) pageName(name string) string {
+	return strings.TrimSuffix(name, filepath.Ext(name)) + "." + a.Cfg.Format
 }
 
-func encode(path string, gray bool, quality int) ([]byte, error) {
+// encode turns realesrgan's PNG at in into the output page at out: JPEG in
+// Go, or JPEG XL with jxl.command. Grey pages are made 1-channel first.
+func (a *App) encode(ctx context.Context, in, out string, gray bool) error {
+	if a.Cfg.Format == "jxl" {
+		if gray { // cjxl keeps an RGB PNG 3-channel; hand it a grey one
+			g := strings.TrimSuffix(out, filepath.Ext(out)) + ".gray.png"
+			if err := grayPNG(in, g); err != nil {
+				return err
+			}
+			defer os.Remove(g)
+			in = g
+		}
+		return upscale.Exec(ctx, a.Cfg.JXL, in, out)
+	}
+	img, err := decode(in, gray)
+	if err != nil {
+		return err
+	}
+	var buf bytes.Buffer
+	if err := jpeg.Encode(&buf, img, &jpeg.Options{Quality: a.Cfg.Quality}); err != nil {
+		return err
+	}
+	b := buf.Bytes()
+	if gray {
+		if b, err = lumaOnlyDQT(b); err != nil {
+			return err
+		}
+	}
+	return os.WriteFile(out, b, 0o600)
+}
+
+// decode reads a PNG, as *image.Gray when gray.
+func decode(path string, gray bool) (image.Image, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, err
@@ -455,21 +494,25 @@ func encode(path string, gray bool, quality int) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if gray {
-		if _, ok := img.(*image.Gray); !ok {
-			g := image.NewGray(img.Bounds())
-			draw.Draw(g, g.Bounds(), img, img.Bounds().Min, draw.Src)
-			img = g
-		}
+	if _, ok := img.(*image.Gray); gray && !ok {
+		g := image.NewGray(img.Bounds())
+		draw.Draw(g, g.Bounds(), img, img.Bounds().Min, draw.Src)
+		img = g
 	}
-	var buf bytes.Buffer
-	if err := jpeg.Encode(&buf, img, &jpeg.Options{Quality: quality}); err != nil {
-		return nil, err
+	return img, nil
+}
+
+func grayPNG(in, out string) error {
+	img, err := decode(in, true)
+	if err != nil {
+		return err
 	}
-	if gray {
-		return lumaOnlyDQT(buf.Bytes())
+	f, err := os.Create(out)
+	if err != nil {
+		return err
 	}
-	return buf.Bytes(), nil
+	enc := png.Encoder{CompressionLevel: png.BestSpeed} // a temp file: speed over size
+	return errors.Join(enc.Encode(f, img), f.Close())
 }
 
 func countFiles(dir string) int {

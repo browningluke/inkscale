@@ -15,13 +15,15 @@ import (
 )
 
 type Config struct {
-	RealESRGAN RealESRGAN         `yaml:"realesrgan"`
-	Model      string             `yaml:"model"`
-	Scale      int                `yaml:"scale"`
-	Decoders   map[string]Decoder `yaml:"decoders"`
-	Quality    int                `yaml:"quality"`
-	Workers    int                `yaml:"workers"` // 0 = CPU count; resolved by the caller
-	Dest       string             `yaml:"dest"`
+	RealESRGAN RealESRGAN      `yaml:"realesrgan"`
+	Model      string          `yaml:"model"`
+	Scale      int             `yaml:"scale"`
+	Decoders   map[string]Tool `yaml:"decoders"`
+	Format     string          `yaml:"format"`  // page format written: jpg | jxl
+	Quality    int             `yaml:"quality"` // jpg only
+	JXL        Tool            `yaml:"jxl"`     // encoder for format: jxl
+	Workers    int             `yaml:"workers"` // 0 = CPU count; resolved by the caller
+	Dest       string          `yaml:"dest"`
 }
 
 type RealESRGAN struct {
@@ -32,9 +34,10 @@ type RealESRGAN struct {
 	Threads string `yaml:"threads"`
 }
 
-// Decoder turns a page realesrgan can't read into a PNG. {in} and {out} in
-// Args are replaced with the paths.
-type Decoder struct {
+// Tool is a command that turns the file {in} into {out}: a decoder (page →
+// PNG) or the JPEG XL encoder (PNG → page). {in} and {out} in Args are
+// replaced with the paths.
+type Tool struct {
 	Command string   `yaml:"command"`
 	Args    []string `yaml:"args"`
 }
@@ -44,11 +47,13 @@ func Default() Config {
 		RealESRGAN: RealESRGAN{Command: "realesrgan-ncnn-vulkan", GPU: "auto", Threads: "1:2:2"},
 		Model:      "realesr-animevideov3",
 		Scale:      2,
-		Decoders: map[string]Decoder{
+		Decoders: map[string]Tool{
 			".jxl":  {Command: "djxl", Args: []string{"{in}", "{out}"}},
 			".avif": {Command: "avifdec", Args: []string{"{in}", "{out}"}},
 		},
+		Format:  "jpg",
 		Quality: 80,
+		JXL:     Tool{Command: "cjxl", Args: []string{"-d", "1", "-e", "7", "--num_threads=1", "{in}", "{out}"}},
 	}
 }
 
@@ -115,7 +120,13 @@ func (c *Config) Validate() error {
 	for _, p := range []*string{&c.RealESRGAN.Command, &c.RealESRGAN.Models, &c.Dest} {
 		*p = home(*p)
 	}
-	norm := map[string]Decoder{}
+	if c.Format != "jpg" && c.Format != "jxl" {
+		errs = append(errs, fmt.Errorf("format %q: must be jpg or jxl", c.Format))
+	}
+	if c.JXL.Command == "" || !hasPaths(c.JXL.Args) {
+		errs = append(errs, errors.New("jxl needs a command, and args containing {in} and {out}"))
+	}
+	norm := map[string]Tool{}
 	for ext, d := range c.Decoders {
 		key := strings.ToLower(ext)
 		switch {
@@ -123,13 +134,18 @@ func (c *Config) Validate() error {
 			errs = append(errs, fmt.Errorf("decoders: %q must start with '.'", ext))
 		case d.Command == "":
 			errs = append(errs, fmt.Errorf("decoders.%s.command is empty", ext))
-		case !strings.Contains(strings.Join(d.Args, " "), "{in}") || !strings.Contains(strings.Join(d.Args, " "), "{out}"):
+		case !hasPaths(d.Args):
 			errs = append(errs, fmt.Errorf("decoders.%s.args must contain {in} and {out}", ext))
 		}
 		norm[key] = d
 	}
 	c.Decoders = norm
 	return errors.Join(errs...)
+}
+
+func hasPaths(args []string) bool {
+	all := strings.Join(args, " ")
+	return strings.Contains(all, "{in}") && strings.Contains(all, "{out}")
 }
 
 // home expands a leading "~/".
