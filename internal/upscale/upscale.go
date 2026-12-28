@@ -1,4 +1,5 @@
-// Package upscale runs the user's own realesrgan-ncnn-vulkan binary and page
+// Package upscale runs the user's own upscayl-bin (Upscayl's maintained fork of
+// realesrgan-ncnn-vulkan) and page
 // decoders. Nothing is shipped: inkscale only knows their command lines.
 package upscale
 
@@ -30,7 +31,7 @@ type Upscaler struct {
 func New(cfg config.RealESRGAN) (*Upscaler, error) {
 	bin, err := exec.LookPath(cfg.Command)
 	if err != nil {
-		return nil, fmt.Errorf("realesrgan.command: %q not found (install realesrgan-ncnn-vulkan; see the README)", cfg.Command)
+		return nil, fmt.Errorf("realesrgan.command: %q not found (install upscayl-bin; see the README)", cfg.Command)
 	}
 	models := cfg.Models
 	if models == "" {
@@ -42,6 +43,9 @@ func New(cfg config.RealESRGAN) (*Upscaler, error) {
 	}
 	if _, err := os.Stat(models); err != nil {
 		return nil, fmt.Errorf("realesrgan.models: %w", err)
+	}
+	if !strings.Contains(models, "models") { // the binary picks its settings by this substring and refuses otherwise
+		return nil, fmt.Errorf("realesrgan.models: %s: the folder's path must contain \"models\"", models)
 	}
 	return &Upscaler{cfg: cfg, bin: bin, models: models}, nil
 }
@@ -103,8 +107,10 @@ func Scales(s []int) string {
 }
 
 // Run upscales every image in dir in into PNGs of the same base name in out.
+// -z picks the model's scale (realesr-animevideov3-x<z>); -s is never passed:
+// upscayl-bin would then resize the output, even to the size it already has.
 func (u *Upscaler) Run(ctx context.Context, in, out, model string, scale int) error {
-	args := []string{"-i", in, "-o", out, "-s", fmt.Sprint(scale), "-n", model, "-m", u.models,
+	args := []string{"-i", in, "-o", out, "-z", fmt.Sprint(scale), "-n", model, "-m", u.models,
 		"-t", fmt.Sprint(u.cfg.Tile), "-j", u.cfg.Threads, "-f", "png"}
 	if u.cfg.GPU != "" && u.cfg.GPU != "auto" {
 		args = append(args, "-g", u.cfg.GPU)

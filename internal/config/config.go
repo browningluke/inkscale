@@ -44,7 +44,7 @@ type Tool struct {
 
 func Default() Config {
 	return Config{
-		RealESRGAN: RealESRGAN{Command: "realesrgan-ncnn-vulkan", GPU: "auto", Threads: "1:2:2"},
+		RealESRGAN: RealESRGAN{Command: "upscayl-bin", GPU: "auto", Threads: "1:2:2"},
 		Model:      "realesr-animevideov3",
 		Scale:      2,
 		Decoders: map[string]Tool{

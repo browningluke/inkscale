@@ -12,6 +12,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -38,6 +39,10 @@ func fakeRealesrgan(args []string) int {
 		case "-o":
 			out = args[i+1]
 		}
+	}
+	if slices.Contains(args, "-s") || !slices.Contains(args, "-z") {
+		fmt.Fprintln(os.Stderr, "want -z (model scale) and no -s (output resize)")
+		return 1
 	}
 	if os.Getenv("FAKE_MODE") == "fail" {
 		fmt.Fprintln(os.Stderr, "vkCreateInstance failed")
@@ -144,7 +149,8 @@ func newApp(t *testing.T, mode string) *App {
 	t.Helper()
 	t.Setenv("INKSCALE_FAKE", "1")
 	t.Setenv("FAKE_MODE", mode)
-	models := t.TempDir()
+	models := filepath.Join(t.TempDir(), "models")
+	os.Mkdir(models, 0o755)
 	for _, m := range []string{"realesr-animevideov3-x2", "realesr-animevideov3-x3", "realesr-animevideov3-x4", "realesrgan-x4plus"} {
 		os.WriteFile(filepath.Join(models, m+".param"), nil, 0o644)
 		os.WriteFile(filepath.Join(models, m+".bin"), nil, 0o644)
@@ -347,5 +353,14 @@ func TestUpscaleJXL(t *testing.T) {
 	res, err = a.Upscale(context.Background(), []string{dir}, Opts{})
 	if err != nil || len(res) != 1 || !res[0].Skipped {
 		t.Fatalf("re-run = %+v, %v", res, err)
+	}
+}
+
+// upscayl-bin refuses a models folder whose path lacks "models"; inkscale says so up front.
+func TestModelsDirName(t *testing.T) {
+	cfg := config.Default().RealESRGAN
+	cfg.Command, cfg.Models = os.Args[0], t.TempDir()
+	if _, err := upscale.New(cfg); err == nil || !strings.Contains(err.Error(), `must contain "models"`) {
+		t.Fatalf("err = %v", err)
 	}
 }

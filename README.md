@@ -3,7 +3,8 @@
 Upscale manga chapters and volumes with [Real-ESRGAN](https://github.com/xinntao/Real-ESRGAN).
 
 inkscale takes `.cbz`/`.zip` files, chapter folders, or whole libraries. It upscales every page
-with `realesrgan-ncnn-vulkan` and writes a new chapter next to the original:
+with [`upscayl-bin`](https://github.com/upscayl/upscayl-ncnn) (Upscayl's maintained fork of
+`realesrgan-ncnn-vulkan`) and writes a new chapter next to the original:
 
 ```
 Vol 01.cbz  →  Vol 01 (2x) (realesr-animevideov3) (jxl).cbz
@@ -18,15 +19,18 @@ inkscale.
 
 1. **inkscale:** `make build` (→ `./bin/inkscale`) or `make install`. Release archives hold
    binaries for macOS and Linux (arm64/amd64).
-2. **Real-ESRGAN:** inkscale ships no models and no GPU code. Download the
-   `realesrgan-ncnn-vulkan-*` zip for your OS from the
-   [Real-ESRGAN releases](https://github.com/xinntao/Real-ESRGAN/releases) and unzip it.
-   - Point `realesrgan.command` at the binary, or put it in your `PATH`. The zip's `models/`
-     folder is found automatically when it sits next to the binary; otherwise set
-     `realesrgan.models`.
+2. **The upscaler:** inkscale ships no models and no GPU code; you bring two downloads.
+   - **Binary:** `upscayl-bin` from the
+     [upscayl-ncnn releases](https://github.com/upscayl/upscayl-ncnn/releases) (the `-macos` or
+     `-linux` zip). Point `realesrgan.command` at it, or put it in your `PATH`.
+   - **Models:** upscayl-bin ships none. Take the `models/` folder from the
+     `realesrgan-ncnn-vulkan-*` zip in the
+     [Real-ESRGAN releases](https://github.com/xinntao/Real-ESRGAN/releases) and put it next to
+     `upscayl-bin`, or set `realesrgan.models`. The folder's path must contain `models`.
    - It needs a Vulkan GPU: Apple Silicon, or a recent AMD, NVIDIA or Intel GPU.
-   - On macOS, run `xattr -d com.apple.quarantine realesrgan-ncnn-vulkan` if Gatekeeper
-     blocks it.
+   - On macOS, run `xattr -d com.apple.quarantine upscayl-bin` if Gatekeeper blocks it.
+   - The original `realesrgan-ncnn-vulkan` (unchanged since 2022) doesn't work with inkscale:
+     it lacks the `-z` flag inkscale uses to pick the model's scale.
 3. **libjxl** (`brew install jpeg-xl`, `apt install libjxl-tools`): `cjxl` writes the JPEG XL
    pages, and `djxl` reads chapters that are already JPEG XL. With `-f jpg` only `djxl` is
    needed, and only for such chapters. `avifdec` (libavif) is needed for AVIF chapters.
@@ -138,7 +142,7 @@ in [examples/config.yml](examples/config.yml). Unknown keys are errors.
 
 ```yaml
 realesrgan:
-  command: ~/tools/realesrgan/realesrgan-ncnn-vulkan
+  command: ~/tools/upscayl/upscayl-bin
   tile: 256          # lower this if the GPU runs out of memory on big pages
 model: realesr-animevideov3
 scale: 2
