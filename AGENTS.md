@@ -21,7 +21,7 @@ cmd/inkscale/       Cobra root (upscale) + `models`. Thin: flags → config → 
 internal/
   config/           Load(path, required): YAML onto Default(), KnownFields (typos are errors), Validate() (also expands ~/).
   upscale/          Upscaler: realesrgan binary + models dir (New, Models, Check, Run); Exec runs a config.Tool (decoders, cjxl).
-  core/             Upscale: find chapters → per chapter: pages → tmp/in (decode non-readable) → realesrgan → JPEG → .part → rename.
+  core/             Upscale: find chapters → per chapter: pages → tmp/in (decode non-readable) → realesrgan → JXL (cjxl) or JPEG → .part → rename.
                     chapter.go: findChapters/openChapter/writers, copied from mangathr's convert.
   ui/               Line/PathLine (fit to terminal width), Progress, Confirm (y/N), JSON, Bytes.
 examples/           config.yml: every key with its default.
@@ -29,7 +29,7 @@ examples/           config.yml: every key with its default.
 
 The pipeline for one chapter lives in `core.(*App).chapter`, in four steps. Pages go to temp files named `0001…`, not their own names, so hostile archive names never reach realesrgan or the filesystem. The original order is restored when the chapter is written. Pages are never all held in memory: volumes can be hundreds of MB.
 
-Chapters run one at a time, because realesrgan uses the whole GPU. `workers` bounds the decoding and JPEG encoding of pages within a chapter.
+Chapters run one at a time, because realesrgan uses the whole GPU. `workers` bounds the decoding and encoding of pages within a chapter.
 
 Progress lines put the fixed-width parts (status, counts, sizes) first and the name last, and go through `ui.Line` (or `ui.PathLine` for paths). That way only the name is shortened to the terminal width; off a terminal nothing is cut. Errors get their own line, in full.
 
@@ -46,7 +46,7 @@ Errors are plain `error`s returned up to `main`, which prints them and exits 1 (
 ## Extending
 
 - **New page format:** add a default entry to `Decoders` in `config.Default()` (and to `examples/config.yml`) if a common CLI decoder exists. Users can add their own in config.
-- **New output format** (e.g. AVIF pages): add it to `App.encode` in `core.go` (an external `config.Tool` like `jxl`), to the `format` check in `config.Validate`, and to the tag in `Output`. Keep JPEG the default.
+- **New output format** (e.g. AVIF pages): add it to `App.encode` in `core.go` (an external `config.Tool` like `jxl`), to the `format` check in `config.Validate`, and to the tag in `Output`. The default is `jxl` at `-d 1.5`, chosen from the README benchmark.
 
 ## Conventions
 

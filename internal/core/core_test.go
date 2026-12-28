@@ -153,6 +153,7 @@ func newApp(t *testing.T, mode string) *App {
 	cfg.RealESRGAN.Command = os.Args[0]
 	cfg.RealESRGAN.Models = models
 	cfg.Workers = 2
+	cfg.Format = "jpg" // tests run without cjxl; TestUpscaleJXL fakes it
 	cfg.Decoders[".jxl"] = config.Tool{Command: "sh", Args: []string{"-c", `cp "$1" "$2"`, "sh", "{in}", "{out}"}}
 	if err := cfg.Validate(); err != nil {
 		t.Fatal(err)

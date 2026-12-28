@@ -17,7 +17,7 @@ func TestLoad(t *testing.T) {
 
 	// Missing: defaults, unless the file was named.
 	c, err := Load(filepath.Join(dir, "none.yml"), false)
-	if err != nil || c.Scale != 2 || c.Quality != 80 || c.Decoders[".jxl"].Command != "djxl" {
+	if err != nil || c.Scale != 2 || c.Quality != 80 || c.Format != "jxl" || c.JXL.Args[1] != "1.5" || c.Decoders[".jxl"].Command != "djxl" {
 		t.Fatalf("defaults: %+v %v", c, err)
 	}
 	if _, err := Load(filepath.Join(dir, "none.yml"), true); err == nil {

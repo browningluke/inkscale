@@ -51,9 +51,9 @@ func Default() Config {
 			".jxl":  {Command: "djxl", Args: []string{"{in}", "{out}"}},
 			".avif": {Command: "avifdec", Args: []string{"{in}", "{out}"}},
 		},
-		Format:  "jpg",
+		Format:  "jxl",
 		Quality: 80,
-		JXL:     Tool{Command: "cjxl", Args: []string{"-d", "1", "-e", "7", "--num_threads=1", "{in}", "{out}"}},
+		JXL:     Tool{Command: "cjxl", Args: []string{"-d", "1.5", "-e", "7", "--num_threads=1", "{in}", "{out}"}},
 	}
 }
 

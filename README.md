@@ -6,11 +6,13 @@ inkscale takes `.cbz`/`.zip` files, chapter folders, or whole libraries. It upsc
 with `realesrgan-ncnn-vulkan` and writes a new chapter next to the original:
 
 ```
-Vol 01.cbz  →  Vol 01 (2x) (realesr-animevideov3).cbz
+Vol 01.cbz  →  Vol 01 (2x) (realesr-animevideov3) (jxl).cbz
 ```
 
-It's a companion to [mangathr](https://github.com/browningluke/mangathr): download with
-mangathr, upscale with inkscale, then shrink with `mangathr convert`.
+Pages are stored as JPEG XL by default, about a third smaller than JPEG at the same quality
+(see [Page format](#page-format-jpeg-xl-or-jpeg)). It's a companion to
+[mangathr](https://github.com/browningluke/mangathr): download with mangathr, upscale with
+inkscale.
 
 ## Install
 
@@ -25,8 +27,9 @@ mangathr, upscale with inkscale, then shrink with `mangathr convert`.
    - It needs a Vulkan GPU: Apple Silicon, or a recent AMD, NVIDIA or Intel GPU.
    - On macOS, run `xattr -d com.apple.quarantine realesrgan-ncnn-vulkan` if Gatekeeper
      blocks it.
-3. **Optional, for JPEG XL or AVIF chapters:** `djxl` (libjxl, e.g. `brew install jpeg-xl`) and
-   `avifdec` (libavif).
+3. **libjxl** (`brew install jpeg-xl`, `apt install libjxl-tools`): `cjxl` writes the JPEG XL
+   pages, and `djxl` reads chapters that are already JPEG XL. With `-f jpg` only `djxl` is
+   needed, and only for such chapters. `avifdec` (libavif) is needed for AVIF chapters.
 
 Check the setup with `inkscale models`.
 
@@ -43,8 +46,8 @@ inkscale ~/manga/Series --rm               # delete each original once its upsca
 |---|---|
 | `-m, --model` | model (`inkscale models` lists them) |
 | `-s, --scale` | 2, 3 or 4 |
-| `-f, --format` | `jpg` (default) or `jxl`: JPEG XL pages, encoded with `cjxl` |
-| `-q, --quality` | JPEG quality of the output pages (default 80) |
+| `-f, --format` | `jxl` (default): JPEG XL pages, encoded with `cjxl`; or `jpg` |
+| `-q, --quality` | JPEG quality for `-f jpg` (default 80) |
 | `-d, --dest` | output folder (default: beside each original) |
 | `--rm` | delete each original after its upscale is written. It asks first; `-y` skips the question, and is required when not in a terminal. |
 | `-L, --follow-symlinks` | search symlinked folders and upscale symlinked files |
@@ -58,23 +61,24 @@ How it behaves:
 - **No double work:** chapters whose name already carries an upscale tag (`(2x) (model)`) are
   left out. Chapters whose output already exists are skipped. Re-running on a library only does
   what's new.
-- **Pages:** every page is upscaled and stored as JPEG under its original name (`012.png` →
-  `012.jpg`). ComicInfo.xml and other files are copied unchanged.
-- **Greyscale:** a page without any colour is stored greyscale, which is about 5% smaller.
+- **Pages:** every page is upscaled and stored as JPEG XL (or JPEG) under its original name
+  (`012.png` → `012.jxl`). ComicInfo.xml and other files are copied unchanged.
+- **Greyscale:** a page without any colour is stored greyscale, which is a few percent smaller.
   Every pixel is checked, so this also catches scans saved as RGB; a single pixel that isn't
   exactly neutral keeps the page in colour, so nothing is lost. The run line shows how many
   pages were greyscale.
 - **JPEG XL and AVIF:** realesrgan can't read these, so they go through the `decoders` from the
-  config first (`djxl`, `avifdec`). A trailing ` (jxl)`, ` (avif)` or ` (webp)` tag is dropped
-  from the name, since the pages are JPEG afterwards:
-  `Vol 01 (jxl).cbz` → `Vol 01 (2x) (realesr-animevideov3).cbz`.
+  config first (`djxl`, `avifdec`). A trailing ` (jxl)`, ` (avif)` or ` (webp)` tag is moved
+  after the upscale tag, since the pages are re-encoded:
+  `Vol 01 (jxl).cbz` → `Vol 01 (2x) (realesr-animevideov3) (jxl).cbz` (or without ` (jxl)`
+  with `-f jpg`).
 - **Safety:** each chapter is built in a temporary folder and a `.part` file, and moved into
   place only when every page made it. A failure, or Ctrl-C, leaves no output behind and never
   touches the original. `--rm` deletes the original only after a successful upscale.
 - **Exit code:** 1 if any chapter failed. Errors include realesrgan's own last message.
 
-Chapters run one at a time: realesrgan already uses the whole GPU. Decoding and JPEG encoding
-use `workers` CPU cores.
+Chapters run one at a time: realesrgan already uses the whole GPU. Decoding and encoding use
+`workers` CPU cores.
 
 ### Models
 
@@ -86,11 +90,12 @@ The upstream zip includes:
 | `realesrgan-x4plus-anime` | 4x | slower, sharper on illustrations |
 | `realesrgan-x4plus` | 4x | general photos |
 
-### Page format: JPEG or JPEG XL
+### Page format: JPEG XL or JPEG
 
-With `-f jxl` (or `format: jxl`), pages are encoded straight from realesrgan's lossless output
-with `cjxl` (`brew install jpeg-xl`), into `<name> (2x) (<model>) (jxl).cbz`. Tune it with
-`jxl.args`; `-d` is the distance: 0 = lossless, 1 = visually lossless, higher = smaller.
+By default (`format: jxl`), pages are encoded straight from realesrgan's lossless output with
+`cjxl` at distance 1.5, into `<name> (2x) (<model>) (jxl).cbz`. Tune it with `jxl.args`; `-d`
+is the distance: 0 = lossless, 1 = visually lossless, higher = smaller. With `-f jpg` (or
+`format: jpg`), pages are JPEG at `quality`, into `<name> (2x) (<model>).cbz`.
 
 On a 19-page chapter (12.0 MB of source JPEGs) upscaled 2×, scored with
 [SSIMULACRA 2](https://github.com/cloudinary/ssimulacra2) against realesrgan's lossless output
@@ -98,23 +103,24 @@ On a 19-page chapter (12.0 MB of source JPEGs) upscaled 2×, scored with
 
 | Pages | Size | Score (mean / worst page) | Time |
 |---|---|---|---|
-| JPEG q80 (default) | 17.8 MB | 83.6 / 79.9 | 13s |
+| JPEG q80 (`-f jpg`) | 17.8 MB | 83.6 / 79.9 | 13s |
 | JPEG q80, then `mangathr convert` | 13.9 MB | 83.6 / 79.9 | 13s + convert |
 | JPEG q90 | 23.9 MB | 87.3 / 84.8 | 13s |
 | JXL `-d 0` (lossless) | 29.5 MB | 100 | 22s |
-| JXL `-d 1` (default for jxl) | 16.2 MB | 87.9 / 87.0 | 22s |
-| JXL `-d 1.5` | 13.1 MB | 86.4 / 84.8 | 20s |
+| JXL `-d 1` | 16.2 MB | 87.9 / 87.0 | 22s |
+| **JXL `-d 1.5` (default)** | 13.1 MB | 86.4 / 84.8 | 20s |
 | JXL `-d 2` | 11.1 MB | 83.8 / 81.3 | 22s |
 | JXL `-d 3` | 8.7 MB | 80.3 / 76.4 | 25s |
 | JXL `-d 1 -e 9` | 14.8 MB | 87.3 / 86.0 | 82s |
 
 At the same quality JXL is about a third smaller than JPEG: `-d 2` matches JPEG q80 at 38%
-less, and `-d 1` beats JPEG q90 at 32% less. The catch is that a lossy JXL can't be turned back
-into a JPEG, while `mangathr convert`'s JXL can.
+less, and `-d 1` beats JPEG q90 at 32% less. The default, `-d 1.5`, is smaller than JPEG q80
+followed by `mangathr convert` and scores higher. The catch is that a lossy JXL can't be turned
+back into a JPEG, while `mangathr convert`'s JXL can.
 
 ### Afterwards: JPEG XL from JPEG pages
 
-To store JPEG pages as JPEG XL losslessly (about 20% smaller, and byte-for-byte reversible),
+With `-f jpg`, to store the JPEG pages as JPEG XL losslessly (about 20% smaller, and byte-for-byte reversible),
 run mangathr's converter with `--rename`, which appends ` (jxl)`:
 
 ```sh

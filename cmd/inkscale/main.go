@@ -70,8 +70,8 @@ func root() *cobra.Command {
 
 Paths can be .cbz/.zip files, chapter directories (directories of images), or
 folders to search. Each chapter is written beside the original (or into --dest)
-as "<name> (2x) (<model>).cbz", with its pages as JPEG (or with -f jxl as
-JPEG XL, in "<name> (2x) (<model>) (jxl).cbz"); the original is kept
+as "<name> (2x) (<model>) (jxl).cbz", with its pages as JPEG XL (encoded with
+cjxl), or with -f jpg as JPEG in "<name> (2x) (<model>).cbz"; the original is kept
 unless --rm is given. Chapters already tagged like that are left out, and
 chapters whose output exists are skipped, so re-runs only do what's new.
 
@@ -93,8 +93,8 @@ Symlinks found while searching are skipped unless -L is given.`,
 	fl := cmd.Flags()
 	fl.StringVarP(&f.model, "model", "m", "", "model (default from config: realesr-animevideov3); see `inkscale models`")
 	fl.IntVarP(&f.scale, "scale", "s", 0, "upscale ratio, 2–4 (default from config: 2)")
-	fl.StringVarP(&f.format, "format", "f", "", "page format: jpg, or jxl via cjxl (default from config: jpg)")
-	fl.IntVarP(&f.quality, "quality", "q", 0, "JPEG quality, 1–100 (default from config: 80); for jxl, set jxl.args")
+	fl.StringVarP(&f.format, "format", "f", "", "page format: jxl (via cjxl) or jpg (default from config: jxl)")
+	fl.IntVarP(&f.quality, "quality", "q", 0, "JPEG quality for -f jpg, 1–100 (default from config: 80); for jxl, set jxl.args")
 	fl.StringVarP(&f.dest, "dest", "d", "", "write outputs here (default: beside each original)")
 	fl.BoolVar(&f.rm, "rm", false, "delete each original after it's upscaled")
 	fl.BoolVarP(&f.yes, "yes", "y", false, "don't ask before --rm")
