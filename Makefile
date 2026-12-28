@@ -9,7 +9,7 @@ PKG         := ./cmd/inkscale
 LDFLAGS     := -w -s
 
 # Rebuild the binary if any of these files change
-SRC := $(shell find . -type f -name '*.go' -print) go.mod go.sum
+SRC := $(shell find . -type f \( -name '*.go' -o -name '*.html' \) -print) go.mod go.sum
 
 SHELL      = /usr/bin/env sh
 

@@ -12,7 +12,7 @@ make clean
 
 The module targets **Go 1.24**; CI pins it. When adding dependencies, pin versions whose `go.mod` declares ≤ 1.24 (for example `GOTOOLCHAIN=go1.24.0 go get …`), or `go get` will raise the module's Go version. Use the same versions as mangathr where they overlap.
 
-Version info is injected with `-ldflags "-X main.version=… -X main.commit=…"`. `.github/workflows/go-build.yml` publishes release archives on `v*.*.*` tags. There is no Docker image: realesrgan needs a Vulkan GPU.
+`make build` also rebuilds when `*.html` changes (embedded files). Version info is injected with `-ldflags "-X main.version=… -X main.commit=…"`. `.github/workflows/go-build.yml` publishes release archives on `v*.*.*` tags. There is no Docker image: realesrgan needs a Vulkan GPU.
 
 ## Architecture
 
@@ -23,6 +23,9 @@ internal/
   upscale/          Upscaler: upscayl-bin (realesrgan-ncnn-vulkan fork) + models dir (New, Models, Check, Run); Exec runs a config.Tool (decoders, cjxl).
   core/             Upscale: find chapters → per chapter: pages → tmp/in (decode non-readable) → realesrgan → JXL (cjxl) or JPEG → .part → rename.
                     chapter.go: findChapters/openChapter/writers, copied from mangathr's convert.
+                    compare.go + compare.html (embedded): `inkscale compare`, a 127.0.0.1 server and a page with no
+                    external assets. Pages the browser can't decode go through the page's decoder, as PNM for djxl
+                    (raw: the browser builds an ImageData, no decoding). The browser keeps ±2 pages as ImageBitmaps.
   ui/               Line/PathLine (fit to terminal width), Progress, Confirm (y/N), JSON, Bytes.
 examples/           config.yml: every key with its default.
 ```

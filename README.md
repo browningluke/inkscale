@@ -84,6 +84,28 @@ How it behaves:
 Chapters run one at a time: realesrgan already uses the whole GPU. Decoding and encoding use
 `workers` CPU cores.
 
+### Comparing an upscale with its original
+
+```sh
+inkscale compare "Vol 01 (jxl).cbz"            # against the upscale inkscale would write for it
+inkscale compare original.cbz upscaled.cbz     # or any two chapters
+```
+
+This opens a page in your browser (served on 127.0.0.1 until Ctrl-C) for hunting artifacts the
+model introduced. The original is stretched to the upscaled size; `S` switches between blocky
+and smooth stretching.
+
+- **Flicker** (`1`): hold `Space` to show the other version, `F` to switch, `B` to blink
+  automatically (`[` `]` change the speed).
+- **Side by side** (`2`): zoom and pan stay in sync.
+- **Difference** (`3`): red marks how much each pixel moved from the smoothly stretched original
+  (`,` `.` change the gain). Edges always light up; look for red in flat areas and screentones.
+- **Zoom:** pinch or ⌘-scroll, `Z` or double-click for 1:1 pixels, `0` to fit. `←` `→` turn
+  pages, and `?` lists the keys.
+
+Switching is instant, even for JPEG XL. inkscale decodes pages with `djxl` into raw bitmaps,
+which the browser shows without decoding them, and the two pages either side are loaded ahead.
+
 ### Models
 
 The upstream zip includes:

@@ -8,7 +8,9 @@ import (
 	"io"
 	"maps"
 	"os"
+	"os/exec"
 	"os/signal"
+	"runtime"
 	"slices"
 	"syscall"
 	"time"
@@ -91,21 +93,22 @@ Symlinks found while searching are skipped unless -L is given.`,
 	pf := cmd.PersistentFlags()
 	pf.StringVar(&f.config, "config", "", "config file (default $INKSCALE_CONFIG, else $XDG_CONFIG_HOME/inkscale/config.yml)")
 	fl := cmd.Flags()
-	fl.StringVarP(&f.model, "model", "m", "", "model (default from config: realesr-animevideov3); see `inkscale models`")
-	fl.IntVarP(&f.scale, "scale", "s", 0, "upscale ratio, 2–4 (default from config: 2)")
-	fl.StringVarP(&f.format, "format", "f", "", "page format: jxl (via cjxl) or jpg (default from config: jxl)")
+	pf.StringVarP(&f.model, "model", "m", "", "model (default from config: realesr-animevideov3); see: inkscale models")
+	pf.IntVarP(&f.scale, "scale", "s", 0, "upscale ratio, 2–4 (default from config: 2)")
+	pf.StringVarP(&f.format, "format", "f", "", "page format: jxl (via cjxl) or jpg (default from config: jxl)")
 	fl.IntVarP(&f.quality, "quality", "q", 0, "JPEG quality for -f jpg, 1–100 (default from config: 80); for jxl, set jxl.args")
-	fl.StringVarP(&f.dest, "dest", "d", "", "write outputs here (default: beside each original)")
+	pf.StringVarP(&f.dest, "dest", "d", "", "write outputs here (default: beside each original)")
 	fl.BoolVar(&f.rm, "rm", false, "delete each original after it's upscaled")
 	fl.BoolVarP(&f.yes, "yes", "y", false, "don't ask before --rm")
 	fl.BoolVarP(&f.follow, "follow-symlinks", "L", false, "search symlinked folders and upscale symlinked files")
 	fl.BoolVar(&f.dryRun, "dry-run", false, "list what would be upscaled")
 	fl.BoolVar(&f.json, "json", false, "print machine-readable JSON")
-	cmd.AddCommand(modelsCmd(&f))
+	cmd.AddCommand(modelsCmd(&f), compareCmd(&f))
 	return cmd
 }
 
-func load(f flags) (config.Config, *upscale.Upscaler, error) {
+// loadConfig reads the config, with the flags that change outputs applied.
+func loadConfig(f flags) (config.Config, error) {
 	path, required := f.config, f.config != ""
 	if path == "" {
 		path = config.Path()
@@ -113,16 +116,7 @@ func load(f flags) (config.Config, *upscale.Upscaler, error) {
 	}
 	cfg, err := config.Load(path, required)
 	if err != nil {
-		return cfg, nil, err
-	}
-	up, err := upscale.New(cfg.RealESRGAN)
-	return cfg, up, err
-}
-
-func run(cmd *cobra.Command, args []string, f flags) error {
-	cfg, up, err := load(f)
-	if err != nil {
-		return err
+		return cfg, err
 	}
 	if f.model != "" {
 		cfg.Model = f.model
@@ -139,7 +133,21 @@ func run(cmd *cobra.Command, args []string, f flags) error {
 	if f.dest != "" {
 		cfg.Dest = f.dest
 	}
-	if err := cfg.Validate(); err != nil {
+	return cfg, cfg.Validate()
+}
+
+func load(f flags) (config.Config, *upscale.Upscaler, error) {
+	cfg, err := loadConfig(f)
+	if err != nil {
+		return cfg, nil, err
+	}
+	up, err := upscale.New(cfg.RealESRGAN)
+	return cfg, up, err
+}
+
+func run(cmd *cobra.Command, args []string, f flags) error {
+	cfg, up, err := load(f)
+	if err != nil {
 		return err
 	}
 	if f.rm && !f.yes && !f.dryRun {
@@ -200,5 +208,60 @@ func modelsCmd(f *flags) *cobra.Command {
 			}
 			return nil
 		},
+	}
+}
+
+func compareCmd(f *flags) *cobra.Command {
+	var port int
+	var noOpen bool
+	cmd := &cobra.Command{
+		Use:   "compare <original> [upscaled]",
+		Short: "Compare a chapter with its upscale, page by page, in the browser",
+		Long: `Compare a chapter with its upscale, page by page, in the browser.
+
+Without [upscaled], the output inkscale would write for <original> (with the
+current config and -m/-s/-f/-d flags) is used. Pages are decoded ahead of time,
+so switching between the two versions is instant: flicker, blink, side by side
+or a difference heatmap, with the original stretched to the upscaled size.
+Press ? on the page for keys. Serves on 127.0.0.1 until Ctrl-C.`,
+		Args: cobra.RangeArgs(1, 2),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			cfg, err := loadConfig(*f)
+			if err != nil {
+				return err
+			}
+			a := &core.App{Cfg: cfg, Out: os.Stdout}
+			upscaled := a.Output(args[0])
+			if len(args) == 2 {
+				upscaled = args[1]
+			}
+			if _, err := os.Stat(upscaled); err != nil {
+				return fmt.Errorf("upscaled chapter: %w", err)
+			}
+			c, err := a.NewComparer(args[0], upscaled)
+			if err != nil {
+				return err
+			}
+			defer c.Close()
+			return c.Serve(cmd.Context(), port, func(url string) {
+				fmt.Printf("Comparing\n  %s\n  %s\nat %s (Ctrl-C to stop)\n", c.Original, c.Upscaled, url)
+				if !noOpen {
+					openBrowser(url)
+				}
+			})
+		},
+	}
+	cmd.Flags().IntVar(&port, "port", 0, "port to serve on (default: any free one)")
+	cmd.Flags().BoolVar(&noOpen, "no-open", false, "don't open the browser")
+	return cmd
+}
+
+func openBrowser(url string) {
+	name := "xdg-open"
+	if runtime.GOOS == "darwin" {
+		name = "open"
+	}
+	if err := exec.Command(name, url).Start(); err != nil {
+		fmt.Fprintln(os.Stderr, "open the URL yourself:", err)
 	}
 }

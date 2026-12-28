@@ -1,0 +1,315 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>inkscale compare</title>
+<style>
+  :root { color-scheme: dark; --bar: 40px; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: #111; color: #ddd; font: 13px/1.4 -apple-system, system-ui, sans-serif; overflow: hidden; }
+  #bar { height: var(--bar); display: flex; align-items: center; gap: 14px; padding: 0 12px; background: #1c1c1c; border-bottom: 1px solid #333; white-space: nowrap; }
+  #bar select { max-width: 32vw; background: #222; color: #ddd; border: 1px solid #444; border-radius: 4px; padding: 2px 4px; }
+  #bar .grow { flex: 1; }
+  #bar .dim { color: #888; }
+  #bar button { background: #262626; color: #ddd; border: 1px solid #444; border-radius: 4px; padding: 3px 9px; cursor: pointer; }
+  #bar button.on { background: #3b5bdb; border-color: #3b5bdb; color: #fff; }
+  #views { position: absolute; top: var(--bar); left: 0; right: 0; bottom: 0; display: flex; }
+  .view { position: relative; flex: 1; overflow: hidden; cursor: grab; }
+  .view.dragging { cursor: grabbing; }
+  .view + .view { border-left: 2px solid #333; }
+  .stage { position: absolute; left: 0; top: 0; transform-origin: 0 0; }
+  .stage canvas { position: absolute; left: 0; top: 0; }
+  .px canvas { image-rendering: pixelated; }
+  .tag { position: absolute; top: 10px; left: 10px; padding: 4px 10px; border-radius: 4px; font-weight: 600; letter-spacing: .04em; pointer-events: none; z-index: 2; }
+  .tag.o { background: #c92a2a; color: #fff; }
+  .tag.u { background: #2b8a3e; color: #fff; }
+  .tag.d { background: #e67700; color: #fff; }
+  #status { position: absolute; bottom: 12px; left: 50%; transform: translateX(-50%); background: #000c; padding: 6px 14px; border-radius: 6px; pointer-events: none; z-index: 3; display: none; }
+  #help { position: absolute; top: 60px; right: 20px; background: #1c1c1cf2; border: 1px solid #444; border-radius: 8px; padding: 14px 18px; z-index: 4; display: none; line-height: 1.7; }
+  #help kbd { display: inline-block; min-width: 22px; text-align: center; background: #333; border: 1px solid #555; border-radius: 4px; padding: 0 5px; margin-right: 6px; font: 12px ui-monospace, monospace; }
+  #warn { color: #ffa94d; }
+</style>
+</head>
+<body>
+<div id="bar">
+  <button id="prev" title="Previous page (←)">◀</button>
+  <select id="page"></select>
+  <button id="next" title="Next page (→)">▶</button>
+  <span id="pos" class="dim"></span>
+  <span class="grow"></span>
+  <span id="warn"></span>
+  <button data-mode="flicker" title="Flicker (1)">Flicker</button>
+  <button data-mode="side" title="Side by side (2)">Side by side</button>
+  <button data-mode="diff" title="Difference (3)">Difference</button>
+  <button id="blink" title="Auto-flicker (B)">Blink</button>
+  <button id="smooth" title="Original stretched smoothly instead of blocky (S)">Smooth</button>
+  <span id="zoom" class="dim"></span>
+  <button id="helpbtn" title="Keys (?)">?</button>
+</div>
+<div id="views">
+  <div class="view" id="left"><div class="stage"></div><div class="tag o">ORIGINAL</div></div>
+  <div class="view" id="right"><div class="stage"></div><div class="tag u" id="tag">UPSCALED</div></div>
+</div>
+<div id="status"></div>
+<div id="help">
+  <div><kbd>←</kbd><kbd>→</kbd>previous / next page</div>
+  <div><kbd>1</kbd>flicker <kbd>2</kbd>side by side <kbd>3</kbd>difference</div>
+  <div><kbd>Space</kbd>hold to show the other version</div>
+  <div><kbd>F</kbd>switch version (sticky)</div>
+  <div><kbd>B</kbd>blink automatically <kbd>[</kbd><kbd>]</kbd>slower / faster</div>
+  <div><kbd>S</kbd>stretch original smoothly / blocky</div>
+  <div><kbd>,</kbd><kbd>.</kbd>difference gain down / up</div>
+  <div><kbd>+</kbd><kbd>-</kbd>zoom <kbd>0</kbd>fit <kbd>Z</kbd>1:1 pixels</div>
+  <div>Drag or scroll to pan; pinch or ⌘/Ctrl+scroll to zoom; double-click for 1:1 there.</div>
+  <div class="dim">The original is stretched to the upscaled size. In Difference, red shows how much
+  each pixel differs from the smoothly stretched original.</div>
+</div>
+<script>
+"use strict";
+const $ = s => document.querySelector(s);
+const left = $("#left"), right = $("#right");
+const stages = [left.querySelector(".stage"), right.querySelector(".stage")];
+const cO = document.createElement("canvas"), cU = document.createElement("canvas"), cD = document.createElement("canvas");
+const st = { pages: [], i: 0, mode: "flicker", showO: false, held: false, smooth: false, blink: null, blinkMs: 500,
+  gain: 4, s: 1, x: 0, y: 0, W: 0, H: 0, diffFor: -1, token: 0 };
+const bitmaps = new Map(); // "o12" → Promise<ImageBitmap>
+
+function status(msg) { const el = $("#status"); el.textContent = msg || ""; el.style.display = msg ? "block" : "none"; }
+
+// --- loading -----------------------------------------------------------------
+
+// parsePNM turns a binary PGM (P5) or PPM (P6) into ImageData: no image decoding.
+function parsePNM(buf) {
+  const b = new Uint8Array(buf);
+  let p = 0;
+  const token = () => {
+    for (;;) {
+      while (b[p] === 32 || b[p] === 9 || b[p] === 10 || b[p] === 13) p++;
+      if (b[p] === 35) { while (b[p] !== 10) p++; continue; } // # comment
+      break;
+    }
+    let s = "";
+    while (p < b.length && b[p] > 32) s += String.fromCharCode(b[p++]);
+    return s;
+  };
+  const magic = token(), w = +token(), h = +token(), max = +token();
+  p++; // single whitespace before the raster
+  const ch = magic === "P5" ? 1 : magic === "P6" ? 3 : 0;
+  if (!ch) throw new Error("unsupported PNM " + magic);
+  const bps = max > 255 ? 2 : 1, out = new ImageData(w, h), d = out.data;
+  for (let i = 0, j = p, n = w * h; i < n; i++) {
+    if (ch === 1) { const v = b[j]; j += bps; d[4*i] = d[4*i+1] = d[4*i+2] = v; }
+    else { d[4*i] = b[j]; d[4*i+1] = b[j+bps]; d[4*i+2] = b[j+2*bps]; j += 3*bps; }
+    d[4*i+3] = 255;
+  }
+  return out;
+}
+
+function load(side, i) {
+  const key = side + i;
+  if (!bitmaps.has(key)) {
+    const p = fetch(`/img/${side}/${i}`).then(async r => {
+      if (!r.ok) throw new Error(await r.text());
+      if ((r.headers.get("Content-Type") || "").includes("portable-anymap"))
+        return createImageBitmap(parsePNM(await r.arrayBuffer()));
+      return createImageBitmap(await r.blob());
+    });
+    p.catch(() => bitmaps.delete(key));
+    bitmaps.set(key, p);
+  }
+  return bitmaps.get(key);
+}
+
+// Keep the current page and two either side decoded; free the rest.
+function prune() {
+  for (const [key, p] of bitmaps) {
+    if (Math.abs(+key.slice(1) - st.i) > 2) { bitmaps.delete(key); p.then(b => b.close(), () => {}); }
+  }
+}
+
+function prefetch() {
+  for (const d of [1, -1, 2, -2]) {
+    const j = st.i + d;
+    if (j >= 0 && j < st.pages.length) { load("o", j); load("u", j); }
+  }
+}
+
+// --- drawing -----------------------------------------------------------------
+
+function drawOriginal(bo) {
+  const g = cO.getContext("2d");
+  g.imageSmoothingEnabled = st.smooth;
+  g.imageSmoothingQuality = "high";
+  g.clearRect(0, 0, st.W, st.H);
+  g.drawImage(bo, 0, 0, st.W, st.H);
+}
+
+async function show(i) {
+  i = Math.max(0, Math.min(st.pages.length - 1, i));
+  const token = ++st.token;
+  st.i = i;
+  $("#page").value = i;
+  $("#pos").textContent = `${i + 1} / ${st.pages.length}`;
+  prune();
+  status("Loading…");
+  let bo, bu;
+  try { [bo, bu] = await Promise.all([load("o", i), load("u", i)]); }
+  catch (e) { if (token === st.token) status("Error: " + e.message); return; }
+  if (token !== st.token) return; // a newer page was asked for meanwhile
+  const resized = st.W !== bu.width || st.H !== bu.height;
+  st.W = bu.width; st.H = bu.height;
+  for (const c of [cO, cU, cD]) { c.width = st.W; c.height = st.H; }
+  cU.getContext("2d").drawImage(bu, 0, 0);
+  drawOriginal(bo);
+  st.diffFor = -1;
+  st.orig = bo;
+  $("#pos").textContent = `${i + 1} / ${st.pages.length}  ·  ${bo.width}×${bo.height} → ${bu.width}×${bu.height}`;
+  status("");
+  layout(); // first: it decides how wide the views are
+  fit(); transform();
+  prefetch();
+}
+
+// diff paints red where the upscale differs from the smoothly stretched original.
+function diff() {
+  if (st.diffFor === st.i) return;
+  status("Computing difference…");
+  const tmp = new OffscreenCanvas(st.W, st.H), g = tmp.getContext("2d", { willReadFrequently: true });
+  g.imageSmoothingEnabled = true; g.imageSmoothingQuality = "high";
+  g.drawImage(st.orig, 0, 0, st.W, st.H);
+  const o = g.getImageData(0, 0, st.W, st.H).data;
+  const u = cU.getContext("2d", { willReadFrequently: true }).getImageData(0, 0, st.W, st.H).data;
+  const out = new ImageData(st.W, st.H), d = out.data, gain = st.gain;
+  for (let p = 0; p < d.length; p += 4) {
+    const dv = Math.max(Math.abs(u[p] - o[p]), Math.abs(u[p+1] - o[p+1]), Math.abs(u[p+2] - o[p+2]));
+    const a = Math.min(1, dv * gain / 255);
+    const base = (u[p] * .299 + u[p+1] * .587 + u[p+2] * .114) * .35; // dimmed upscale underneath
+    d[p] = base + (255 - base) * a; d[p+1] = base * (1 - a); d[p+2] = base * (1 - a); d[p+3] = 255;
+  }
+  cD.getContext("2d").putImageData(out, 0, 0);
+  st.diffFor = st.i;
+  status("");
+}
+
+// layout puts the canvases where the mode wants them and shows the right one.
+function layout() {
+  const side = st.mode === "side";
+  left.style.display = side ? "" : "none";
+  if (side) { stages[0].replaceChildren(cO); stages[1].replaceChildren(cU); }
+  else stages[1].replaceChildren(cU, cO, cD);
+  if (st.mode === "diff") diff();
+  const other = st.held !== st.showO; // Space flips whatever's sticky
+  let tag;
+  if (st.mode === "flicker") { cO.style.visibility = other ? "visible" : "hidden"; tag = other ? "o" : "u"; }
+  if (st.mode === "diff") { cO.style.visibility = "hidden"; cD.style.visibility = other ? "hidden" : "visible"; tag = other ? "u" : "d"; }
+  if (side) { cO.style.visibility = "visible"; tag = "u"; }
+  if (st.mode === "flicker") cD.style.visibility = "hidden";
+  const t = $("#tag");
+  t.className = "tag " + tag;
+  t.textContent = tag === "o" ? `ORIGINAL (stretched, ${st.smooth ? "smooth" : "blocky"})` : tag === "u" ? "UPSCALED" : `DIFFERENCE ×${st.gain}`;
+  for (const b of document.querySelectorAll("[data-mode]")) b.classList.toggle("on", b.dataset.mode === st.mode);
+  $("#blink").classList.toggle("on", !!st.blink);
+  $("#smooth").classList.toggle("on", st.smooth);
+  transform();
+}
+
+// --- zoom and pan ------------------------------------------------------------
+
+function viewSize() { return [right.clientWidth, right.clientHeight]; }
+function fit() {
+  const [vw, vh] = viewSize();
+  st.s = Math.min(vw / st.W, vh / st.H);
+  st.x = (vw - st.W * st.s) / 2; st.y = (vh - st.H * st.s) / 2;
+}
+function transform() {
+  for (const s of stages) {
+    s.style.transform = `translate(${st.x}px, ${st.y}px) scale(${st.s})`;
+    s.style.width = st.W + "px"; s.style.height = st.H + "px";
+    s.classList.toggle("px", st.s >= 1); // past 100%, show real pixels
+  }
+  $("#zoom").textContent = Math.round(st.s * 100) + "%";
+}
+function zoomAt(f, cx, cy) {
+  const s = Math.min(32, Math.max(0.05, st.s * f));
+  st.x = cx - (cx - st.x) * s / st.s; st.y = cy - (cy - st.y) * s / st.s; st.s = s;
+  transform();
+}
+for (const v of [left, right]) {
+  v.addEventListener("wheel", e => {
+    e.preventDefault();
+    const r = v.getBoundingClientRect();
+    if (e.ctrlKey || e.metaKey) zoomAt(Math.exp(-e.deltaY * 0.01), e.clientX - r.left, e.clientY - r.top);
+    else { st.x -= e.deltaX; st.y -= e.deltaY; transform(); }
+  }, { passive: false });
+  v.addEventListener("pointerdown", e => {
+    v.setPointerCapture(e.pointerId); v.classList.add("dragging");
+    let px = e.clientX, py = e.clientY;
+    const move = m => { st.x += m.clientX - px; st.y += m.clientY - py; px = m.clientX; py = m.clientY; transform(); };
+    const up = () => { v.removeEventListener("pointermove", move); v.classList.remove("dragging"); };
+    v.addEventListener("pointermove", move);
+    v.addEventListener("pointerup", up, { once: true });
+  });
+  v.addEventListener("dblclick", e => {
+    const r = v.getBoundingClientRect();
+    if (Math.abs(st.s - 1) < 0.01) { fit(); transform(); } // at 1:1 already: back to fit
+    else zoomAt(1 / st.s, e.clientX - r.left, e.clientY - r.top);
+  });
+}
+addEventListener("resize", () => { fit(); transform(); });
+
+// --- controls ----------------------------------------------------------------
+
+function setMode(m) {
+  const resize = (m === "side") !== (st.mode === "side");
+  st.mode = m; st.showO = false; layout();
+  if (resize) { fit(); transform(); } // the view changed width
+}
+function toggleBlink() {
+  if (st.blink) { clearInterval(st.blink); st.blink = null; }
+  else st.blink = setInterval(() => { st.showO = !st.showO; layout(); }, st.blinkMs);
+  layout();
+}
+function setSmooth(on) { st.smooth = on; if (st.orig) drawOriginal(st.orig); layout(); }
+
+document.querySelectorAll("[data-mode]").forEach(b => b.onclick = () => setMode(b.dataset.mode));
+$("#blink").onclick = toggleBlink;
+$("#smooth").onclick = () => setSmooth(!st.smooth);
+$("#prev").onclick = () => show(st.i - 1);
+$("#next").onclick = () => show(st.i + 1);
+$("#page").onchange = e => show(+e.target.value);
+$("#helpbtn").onclick = () => { const h = $("#help"); h.style.display = h.style.display === "block" ? "none" : "block"; };
+
+addEventListener("keydown", e => {
+  if (e.target.tagName === "SELECT") return;
+  const k = e.key;
+  if (k === " ") { e.preventDefault(); if (!st.held) { st.held = true; layout(); } return; }
+  const [vw, vh] = viewSize();
+  const acts = {
+    ArrowLeft: () => show(st.i - 1), ArrowRight: () => show(st.i + 1), PageUp: () => show(st.i - 1), PageDown: () => show(st.i + 1),
+    Home: () => show(0), End: () => show(st.pages.length - 1),
+    1: () => setMode("flicker"), 2: () => setMode("side"), 3: () => setMode("diff"),
+    f: () => { st.showO = !st.showO; layout(); }, b: toggleBlink, s: () => setSmooth(!st.smooth),
+    "[": () => { st.blinkMs = Math.min(2000, st.blinkMs * 1.5); if (st.blink) { toggleBlink(); toggleBlink(); } },
+    "]": () => { st.blinkMs = Math.max(100, st.blinkMs / 1.5); if (st.blink) { toggleBlink(); toggleBlink(); } },
+    ",": () => { st.gain = Math.max(1, st.gain / 2); st.diffFor = -1; layout(); },
+    ".": () => { st.gain = Math.min(64, st.gain * 2); st.diffFor = -1; layout(); },
+    "+": () => zoomAt(1.25, vw / 2, vh / 2), "=": () => zoomAt(1.25, vw / 2, vh / 2), "-": () => zoomAt(0.8, vw / 2, vh / 2),
+    0: () => { fit(); transform(); }, z: () => zoomAt(1 / st.s, vw / 2, vh / 2),
+    "?": () => $("#helpbtn").onclick(),
+  };
+  const act = acts[k.length === 1 ? k.toLowerCase() : k] || acts[k];
+  if (act && !e.metaKey && !e.ctrlKey) { e.preventDefault(); act(); }
+});
+addEventListener("keyup", e => { if (e.key === " ") { st.held = false; layout(); } });
+addEventListener("blur", () => { if (st.held) { st.held = false; layout(); } });
+
+fetch("/api/pages").then(r => r.json()).then(info => {
+  st.pages = info.pages;
+  document.title = "inkscale compare: " + info.original;
+  $("#page").replaceChildren(...info.pages.map((p, i) => new Option(`${i + 1}. ${p.name}`, i)));
+  $("#warn").textContent = (info.warnings || []).join("; ");
+  show(0);
+});
+</script>
+</body>
+</html>
