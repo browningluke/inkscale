@@ -58,8 +58,11 @@ How it behaves:
   left out. Chapters whose output already exists are skipped. Re-running on a library only does
   what's new.
 - **Pages:** every page is upscaled and stored as JPEG under its original name (`012.png` →
-  `012.jpg`). Pages stored as greyscale stay greyscale, which is about 3× smaller.
-  ComicInfo.xml and other files are copied unchanged.
+  `012.jpg`). ComicInfo.xml and other files are copied unchanged.
+- **Greyscale:** a page without any colour is stored greyscale, which is about 5% smaller.
+  Every pixel is checked, so this also catches scans saved as RGB; a single pixel that isn't
+  exactly neutral keeps the page in colour, so nothing is lost. The run line shows how many
+  pages were greyscale.
 - **JPEG XL and AVIF:** realesrgan can't read these, so they go through the `decoders` from the
   config first (`djxl`, `avifdec`). A trailing ` (jxl)`, ` (avif)` or ` (webp)` tag is dropped
   from the name, since the pages are JPEG afterwards:
@@ -84,8 +87,8 @@ The upstream zip includes:
 
 ### Afterwards: JPEG XL
 
-Upscaled pages are JPEG. To store them as JPEG XL losslessly, run mangathr's converter with
-`--rename`, which appends ` (jxl)`:
+Upscaled pages are JPEG. To store them as JPEG XL losslessly (about 20% smaller, and
+byte-for-byte reversible), run mangathr's converter with `--rename`, which appends ` (jxl)`:
 
 ```sh
 mangathr convert --rename ~/manga/Series

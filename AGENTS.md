@@ -40,6 +40,7 @@ Errors are plain `error`s returned up to `main`, which prints them and exits 1 (
 - **Output name:** `<stem> (<N>x) (<model>)` (+ `.cbz` for archives). This is the tag mangatools used, and `upscaled()` uses it to leave tagged chapters out. Changing it makes existing libraries get upscaled twice.
 - **Format tag:** a trailing format tag (`(jxl)`, `(avif)`, `(webp)`; mangathr's `{converted}` block) is dropped from the output name, because the pages become JPEG.
 - **Originals:** never modified. `--rm` deletes one only after its output has been renamed into place.
+- **Greyscale pages** (`gray.go`): a page counts as grey only if every pixel is exactly neutral, so the 1-channel output loses nothing. Grey JPEGs go through `lumaOnlyDQT`, because Go's encoder writes an unused chroma table that makes libjxl refuse lossless recompression, which would break `mangathr convert` on inkscale's output. Keep that step.
 - **Tool knowledge:** realesrgan's CLI flags live only in `upscale.Run`, and the model-file naming (`<model>-x<N>.param`, or plain = 4x) only in `upscale.Models`.
 
 ## Extending

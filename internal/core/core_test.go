@@ -88,6 +88,18 @@ func colorJPG() []byte {
 	return b.Bytes()
 }
 
+// greyRGBJPG is a grey page stored as colour, as many scans are.
+func greyRGBJPG() []byte {
+	img := image.NewRGBA(image.Rect(0, 0, 8, 6))
+	for i := range img.Pix {
+		img.Pix[i] = 255
+	}
+	img.Set(3, 3, color.RGBA{40, 40, 40, 255})
+	var b bytes.Buffer
+	jpeg.Encode(&b, img, nil)
+	return b.Bytes()
+}
+
 func writeCBZ(t *testing.T, path string, files map[string][]byte) {
 	t.Helper()
 	f, err := os.Create(path)
@@ -156,7 +168,7 @@ func TestUpscale(t *testing.T) {
 	a := newApp(t, "")
 	dir, _ := filepath.EvalSymlinks(t.TempDir()) // outputs use real paths
 	src := filepath.Join(dir, "Vol 1 (jxl).cbz")
-	files := map[string][]byte{"ComicInfo.xml": []byte("<ComicInfo/>"), "01.jpg": colorJPG(), "02.png": grayPNG(), "03.jxl": grayPNG()}
+	files := map[string][]byte{"ComicInfo.xml": []byte("<ComicInfo/>"), "01.jpg": colorJPG(), "02.png": grayPNG(), "03.jxl": grayPNG(), "04.jpg": greyRGBJPG()}
 	writeCBZ(t, src, files)
 	orig, _ := os.ReadFile(src)
 
@@ -164,7 +176,7 @@ func TestUpscale(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(res) != 1 || res[0].Err != "" || res[0].Pages != 3 {
+	if len(res) != 1 || res[0].Err != "" || res[0].Pages != 4 || res[0].Gray != 3 {
 		t.Fatalf("results = %+v", res)
 	}
 	want := filepath.Join(dir, "Vol 1 (2x) (realesr-animevideov3).cbz") // format tag dropped
@@ -172,10 +184,10 @@ func TestUpscale(t *testing.T) {
 		t.Fatalf("output = %s, want %s", res[0].Output, want)
 	}
 	names, got := readCBZ(t, want)
-	if strings.Join(names, ",") != "01.jpg,02.jpg,03.jpg,ComicInfo.xml" {
+	if strings.Join(names, ",") != "01.jpg,02.jpg,03.jpg,04.jpg,ComicInfo.xml" {
 		t.Fatalf("entries = %v", names)
 	}
-	for _, n := range []string{"01.jpg", "02.jpg", "03.jpg"} {
+	for _, n := range []string{"01.jpg", "02.jpg", "03.jpg", "04.jpg"} {
 		c, _, err := image.DecodeConfig(bytes.NewReader(got[n]))
 		if err != nil || c.Width != 16 || c.Height != 12 {
 			t.Errorf("%s: %+v %v, want 16×12", n, c, err)

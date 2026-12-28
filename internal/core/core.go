@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"image"
-	"image/color"
 	"image/draw"
 	"image/jpeg"
 	_ "image/png"
@@ -46,6 +45,7 @@ type Result struct {
 	Path    string `json:"path"`
 	Output  string `json:"output"`
 	Pages   int    `json:"pages"`
+	Gray    int    `json:"gray"`   // pages stored 1-channel: they had no colour
 	Before  int64  `json:"before"` // page bytes in
 	After   int64  `json:"after"`  // page bytes out
 	Skipped bool   `json:"skipped,omitempty"`
@@ -182,9 +182,9 @@ func (a *App) Upscale(ctx context.Context, paths []string, o Opts) ([]Result, er
 
 // okLine is "  ✓  24 pages   11.6 MB → 31.0 MB    1m02s  name".
 func okLine(w io.Writer, name string, r Result, took time.Duration) {
-	suffix := ""
+	suffix := fmt.Sprintf("  (%d grey)", r.Gray)
 	if r.Removed {
-		suffix = "  (original removed)"
+		suffix = fmt.Sprintf("  (%d grey, original removed)", r.Gray)
 	}
 	fmt.Fprintln(w, ui.Line(fmt.Sprintf("  ✓ %4d pages  %8s → %-8s %6s  ", r.Pages, ui.Bytes(r.Before), ui.Bytes(r.After),
 		took.Round(time.Second)), name, suffix))
@@ -249,7 +249,7 @@ func count(path string) (pages int, size int64, err error) {
 type page struct {
 	entry
 	id   string // temp file stem: 0001…
-	gray bool   // source was greyscale: keep the output 1-channel
+	gray bool   // source has no colour: store the output 1-channel
 }
 
 // chapter upscales path into out. The output is built at out+".part" and
@@ -364,6 +364,12 @@ func (a *App) chapter(ctx context.Context, path, out string, r *Result) (err err
 	}
 	bar.Add(max(len(pages)-seen, 0)) // the last tick's worth
 
+	for _, p := range pages {
+		if p.gray {
+			r.Gray++
+		}
+	}
+
 	// 3. up/0001.png → enc/0001.jpg.
 	err = a.each(ctx, pages, func(ctx context.Context, p *page) error {
 		defer bar.Add(1)
@@ -439,22 +445,6 @@ func jpgName(name string) string {
 	return strings.TrimSuffix(name, filepath.Ext(name)) + ".jpg"
 }
 
-// isGray reports whether the image at path is stored greyscale. Formats Go
-// can't read (WebP) count as colour. ponytail: RGB-stored grey scans count as
-// colour too; checking pixels would mean decoding every source page.
-func isGray(path string) bool {
-	f, err := os.Open(path)
-	if err != nil {
-		return false
-	}
-	defer f.Close()
-	c, _, err := image.DecodeConfig(f)
-	if err != nil {
-		return false
-	}
-	return c.ColorModel == color.GrayModel || c.ColorModel == color.Gray16Model
-}
-
 func encode(path string, gray bool, quality int) ([]byte, error) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -475,6 +465,9 @@ func encode(path string, gray bool, quality int) ([]byte, error) {
 	var buf bytes.Buffer
 	if err := jpeg.Encode(&buf, img, &jpeg.Options{Quality: quality}); err != nil {
 		return nil, err
+	}
+	if gray {
+		return lumaOnlyDQT(buf.Bytes())
 	}
 	return buf.Bytes(), nil
 }
