@@ -41,10 +41,12 @@ type Comparer struct {
 	warnings []string
 	release  func()
 
-	sem   chan struct{} // decodes at once
-	mu    sync.Mutex
-	cache map[string]*decoded // key: side+index
-	order []string            // cache keys, oldest first
+	sem      chan struct{} // decodes at once
+	mu       sync.Mutex
+	cache    map[string]*decoded // key: side+index
+	order    []string            // decoded cache keys, oldest first
+	size     int                 // bytes of decoded pages in cache
+	maxCache int                 // bytes
 }
 
 type decoded struct {
@@ -54,9 +56,11 @@ type decoded struct {
 	err         error
 }
 
-// cacheSize bounds decoded pages kept in memory (both sides): the browser
-// prefetches two pages each way, so this covers its window with room to spare.
-const cacheSize = 16
+// cacheBytes bounds decoded pages kept in memory (both sides). Raw PNM of a 4×
+// colour page is about 134 MB, so this still covers the browser's window of
+// ±2 pages.
+// ponytail: a constant; make it a flag if 1 GB is too much for someone's machine.
+const cacheBytes = 1 << 30
 
 // NewComparer opens both chapters and pairs their pages: by name, or, when the
 // names don't line up, by position.
@@ -71,7 +75,7 @@ func (a *App) NewComparer(original, upscaled string) (*Comparer, error) {
 		return nil, err
 	}
 	c := &Comparer{a: a, Original: original, Upscaled: upscaled, sem: make(chan struct{}, a.workers()),
-		cache: map[string]*decoded{}, release: func() { orel(); urel() }}
+		cache: map[string]*decoded{}, maxCache: cacheBytes, release: func() { orel(); urel() }}
 	op, up := pages(oe), pages(ue)
 	byStem := map[string]*entry{}
 	for _, e := range up {
@@ -103,7 +107,7 @@ func (a *App) NewComparer(original, upscaled string) (*Comparer, error) {
 
 func (c *Comparer) Close() { c.release() }
 
-// pages are a chapter's images, sorted by name (reading order).
+// pages are a chapter's images, sorted by name (reading order), numbers by value.
 func pages(entries []entry) []*entry {
 	var out []*entry
 	for i := range entries {
@@ -111,8 +115,44 @@ func pages(entries []entry) []*entry {
 			out = append(out, &entries[i])
 		}
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].name < out[j].name })
+	sort.Slice(out, func(i, j int) bool { return natLess(out[i].name, out[j].name) })
 	return out
+}
+
+// natLess orders names as a reader would: "2.jpg" before "10.jpg".
+func natLess(a, b string) bool {
+	x, y := a, b
+	for x != "" && y != "" {
+		dx, dy := digits(x), digits(y)
+		if dx > 0 && dy > 0 {
+			nx, ny := strings.TrimLeft(x[:dx], "0"), strings.TrimLeft(y[:dy], "0")
+			if len(nx) != len(ny) {
+				return len(nx) < len(ny)
+			}
+			if nx != ny {
+				return nx < ny
+			}
+			x, y = x[dx:], y[dy:]
+			continue
+		}
+		if x[0] != y[0] {
+			return x[0] < y[0]
+		}
+		x, y = x[1:], y[1:]
+	}
+	if x != "" || y != "" {
+		return x == ""
+	}
+	return a < b // equal but for leading zeros
+}
+
+// digits is the length of s's leading run of ASCII digits.
+func digits(s string) int {
+	n := 0
+	for n < len(s) && '0' <= s[n] && s[n] <= '9' {
+		n++
+	}
+	return n
 }
 
 func stem(name string) string { return strings.TrimSuffix(name, filepath.Ext(name)) }
@@ -187,11 +227,6 @@ func (c *Comparer) get(ctx context.Context, side string, i int) *decoded {
 	}
 	d := &decoded{done: make(chan struct{})}
 	c.cache[key] = d
-	c.order = append(c.order, key)
-	if len(c.order) > cacheSize {
-		delete(c.cache, c.order[0])
-		c.order = c.order[1:]
-	}
 	c.mu.Unlock()
 
 	e := c.pairs[i].o
@@ -201,13 +236,19 @@ func (c *Comparer) get(ctx context.Context, side string, i int) *decoded {
 	c.sem <- struct{}{}
 	d.b, d.contentType, d.err = c.decode(context.WithoutCancel(ctx), e) // others may be waiting on it
 	<-c.sem
+	c.mu.Lock()
 	if d.err != nil { // don't keep failures: a retry may work
-		c.mu.Lock()
-		if c.cache[key] == d {
-			delete(c.cache, key)
+		delete(c.cache, key)
+	} else {
+		c.order = append(c.order, key)
+		c.size += len(d.b)
+		for c.size > c.maxCache && len(c.order) > 1 { // always keep the page just decoded
+			c.size -= len(c.cache[c.order[0]].b)
+			delete(c.cache, c.order[0])
+			c.order = c.order[1:]
 		}
-		c.mu.Unlock()
 	}
+	c.mu.Unlock()
 	close(d.done)
 	return d
 }

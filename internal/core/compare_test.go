@@ -106,3 +106,41 @@ func TestComparePairsByPosition(t *testing.T) {
 		t.Fatalf("pairs %+v warnings %v", c.pairs, c.warnings)
 	}
 }
+
+func TestCompareCacheBoundedByBytes(t *testing.T) {
+	a := newApp(t, "")
+	dir := t.TempDir()
+	orig, up := filepath.Join(dir, "v.cbz"), filepath.Join(dir, "v (2x).cbz")
+	pg := colorJPG()
+	files := map[string][]byte{"1.jpg": pg, "2.jpg": pg, "3.jpg": pg}
+	writeCBZ(t, orig, files)
+	writeCBZ(t, up, files)
+	c, err := a.NewComparer(orig, up)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	c.maxCache = 2 * len(pg)
+	for i := range 3 {
+		if d := c.get(context.Background(), "o", i); d.err != nil {
+			t.Fatal(d.err)
+		}
+	}
+	if len(c.cache) != 2 || c.size != 2*len(pg) || c.cache["o0"] != nil {
+		t.Fatalf("cache holds %v (%d bytes)", c.order, c.size)
+	}
+}
+
+func TestPagesNaturalOrder(t *testing.T) {
+	var es []entry
+	for _, n := range []string{"p10.jpg", "p2.jpg", "p1.jpg", "p02b.jpg", "cover.jpg"} {
+		es = append(es, entry{name: n})
+	}
+	var got []string
+	for _, e := range pages(es) {
+		got = append(got, e.name)
+	}
+	if want := "cover.jpg p1.jpg p2.jpg p02b.jpg p10.jpg"; strings.Join(got, " ") != want {
+		t.Fatalf("got %v, want %s", got, want)
+	}
+}
