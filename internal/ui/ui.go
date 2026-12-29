@@ -4,6 +4,7 @@ package ui
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,25 +18,42 @@ import (
 	"golang.org/x/term"
 )
 
-// ErrNoTTY is returned by Confirm when stdin/stdout isn't interactive.
+// ErrNoTTY is returned by Confirm when stdin isn't a terminal.
 var ErrNoTTY = errors.New("confirmation required but not running in a terminal (use -y)")
 
-// Interactive reports whether we can prompt the user.
-func Interactive() bool {
-	return term.IsTerminal(int(os.Stdin.Fd())) && term.IsTerminal(int(os.Stdout.Fd()))
-}
-
-// Confirm asks a y/N question on the terminal.
-func Confirm(q string) (bool, error) {
-	if !Interactive() {
+// Confirm asks a y/N question on stderr and reads the answer from stdin, which
+// must be a terminal; stdout may be piped. It returns ctx's error if ctx ends
+// first (Ctrl-C).
+func Confirm(ctx context.Context, q string) (bool, error) {
+	if !term.IsTerminal(int(os.Stdin.Fd())) {
 		return false, ErrNoTTY
 	}
-	fmt.Print(q + " (y/N) ")
-	line, err := bufio.NewReader(os.Stdin).ReadString('\n')
-	if err != nil && !errors.Is(err, io.EOF) {
-		return false, err
+	return confirm(ctx, os.Stdin, os.Stderr, q)
+}
+
+func confirm(ctx context.Context, in io.Reader, out io.Writer, q string) (bool, error) {
+	fmt.Fprint(out, q+" (y/N) ")
+	type answer struct {
+		line string
+		err  error
 	}
-	return strings.EqualFold(strings.TrimSpace(line), "y"), nil
+	ch := make(chan answer, 1)
+	// ponytail: on cancel this goroutine stays blocked on stdin; fine, since
+	// the process exits right after.
+	go func() {
+		line, err := bufio.NewReader(in).ReadString('\n')
+		ch <- answer{line, err}
+	}()
+	select {
+	case <-ctx.Done():
+		fmt.Fprintln(out)
+		return false, ctx.Err()
+	case a := <-ch:
+		if a.err != nil && !errors.Is(a.err, io.EOF) {
+			return false, a.err
+		}
+		return strings.EqualFold(strings.TrimSpace(a.line), "y"), nil
+	}
 }
 
 // JSON writes v as indented JSON.

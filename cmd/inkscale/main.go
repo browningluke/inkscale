@@ -36,6 +36,12 @@ var errFailed = errors.New("")
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	// The first Ctrl-C cancels ctx so the run can clean up; after that the
+	// default handling is back, so a second one kills the process.
+	go func() {
+		<-ctx.Done()
+		stop()
+	}()
 
 	err := root().ExecuteContext(ctx)
 	switch {
@@ -152,7 +158,7 @@ func run(cmd *cobra.Command, args []string, f flags) error {
 		return err
 	}
 	if f.rm && !f.yes && !f.dryRun {
-		ok, err := ui.Confirm("--rm deletes each original after it's upscaled. Continue?")
+		ok, err := ui.Confirm(cmd.Context(), "--rm deletes each original after it's upscaled. Continue?")
 		if err != nil {
 			return err
 		}

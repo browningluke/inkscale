@@ -105,7 +105,8 @@ How it behaves:
   with `-f jpg`).
 - **Safety:** each chapter is built in a temporary folder and a `.part` file, and moved into
   place only when every page made it. A failure, or Ctrl-C, leaves no output behind and never
-  touches the original. `--rm` deletes the original only after a successful upscale.
+  touches the original. `--rm` deletes the original only after a successful upscale. A second
+  Ctrl-C quits at once, without cleaning up.
 - **Exit code:** 1 if any chapter failed. Errors include realesrgan's own last message.
 
 Chapters run one at a time: realesrgan already uses the whole GPU. Decoding and encoding use
