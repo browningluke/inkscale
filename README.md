@@ -128,7 +128,7 @@ and smooth stretching.
 - **Difference** (`3`): red marks how much each pixel moved from the smoothly stretched original
   (`,` `.` change the gain). Edges always light up; look for red in flat areas and screentones.
 - **Zoom:** pinch or ⌘-scroll, `Z` or double-click for 1:1 pixels, `0` to fit. `←` `→` turn
-  pages, and `?` lists the keys.
+  pages, keeping the zoom while the page size stays the same, and `?` lists the keys.
 
 Switching is instant, even for JPEG XL. inkscale decodes pages with `djxl` into raw bitmaps,
 which the browser shows without decoding them, and the two pages either side are loaded ahead.

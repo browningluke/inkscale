@@ -70,7 +70,8 @@ const $ = s => document.querySelector(s);
 const left = $("#left"), right = $("#right");
 const stages = [left.querySelector(".stage"), right.querySelector(".stage")];
 const cO = document.createElement("canvas"), cU = document.createElement("canvas"), cD = document.createElement("canvas");
-const st = { pages: [], i: 0, mode: "flicker", showO: false, held: false, smooth: false, blink: null, blinkMs: 500,
+// i is the page on screen, want the one asked for (they differ while it loads).
+const st = { pages: [], i: 0, want: 0, pos: "", mode: "flicker", showO: false, held: false, smooth: false, blink: null, blinkMs: 500,
   gain: 4, s: 1, x: 0, y: 0, W: 0, H: 0, diffFor: -1, token: 0 };
 const bitmaps = new Map(); // "o12" → Promise<ImageBitmap>
 
@@ -120,10 +121,11 @@ function load(side, i) {
   return bitmaps.get(key);
 }
 
-// Keep the current page and two either side decoded; free the rest.
+// Keep the wanted page and two either side decoded, and the one on screen; free the rest.
 function prune() {
   for (const [key, p] of bitmaps) {
-    if (Math.abs(+key.slice(1) - st.i) > 2) { bitmaps.delete(key); p.then(b => b.close(), () => {}); }
+    const j = +key.slice(1);
+    if (j !== st.i && Math.abs(j - st.want) > 2) { bitmaps.delete(key); p.then(b => b.close(), () => {}); }
   }
 }
 
@@ -147,15 +149,21 @@ function drawOriginal(bo) {
 async function show(i) {
   i = Math.max(0, Math.min(st.pages.length - 1, i));
   const token = ++st.token;
-  st.i = i;
+  st.want = i;
   $("#page").value = i;
   $("#pos").textContent = `${i + 1} / ${st.pages.length}`;
   prune();
   status("Loading…");
   let bo, bu;
   try { [bo, bu] = await Promise.all([load("o", i), load("u", i)]); }
-  catch (e) { if (token === st.token) status("Error: " + e.message); return; }
+  catch (e) {
+    if (token !== st.token) return;
+    st.want = st.i; $("#page").value = st.i; $("#pos").textContent = st.pos; // back to what's on screen
+    status("Error: " + e.message);
+    return;
+  }
   if (token !== st.token) return; // a newer page was asked for meanwhile
+  st.i = i;
   const resized = st.W !== bu.width || st.H !== bu.height;
   st.W = bu.width; st.H = bu.height;
   for (const c of [cO, cU, cD]) { c.width = st.W; c.height = st.H; }
@@ -163,10 +171,12 @@ async function show(i) {
   drawOriginal(bo);
   st.diffFor = -1;
   st.orig = bo;
-  $("#pos").textContent = `${i + 1} / ${st.pages.length}  ·  ${bo.width}×${bo.height} → ${bu.width}×${bu.height}`;
+  st.pos = $("#pos").textContent = `${i + 1} / ${st.pages.length}  ·  ${bo.width}×${bo.height} → ${bu.width}×${bu.height}`;
   status("");
   layout(); // first: it decides how wide the views are
-  fit(); transform();
+  if (resized) fit(); // same size: keep the zoom and position
+  transform();
+  prune(); // frees the page that was on screen, if it's out of range
   prefetch();
 }
 
@@ -245,9 +255,13 @@ for (const v of [left, right]) {
     v.setPointerCapture(e.pointerId); v.classList.add("dragging");
     let px = e.clientX, py = e.clientY;
     const move = m => { st.x += m.clientX - px; st.y += m.clientY - py; px = m.clientX; py = m.clientY; transform(); };
-    const up = () => { v.removeEventListener("pointermove", move); v.classList.remove("dragging"); };
+    const end = () => {
+      for (const [t, f] of [["pointermove", move], ["pointerup", end], ["pointercancel", end]]) v.removeEventListener(t, f);
+      v.classList.remove("dragging");
+    };
     v.addEventListener("pointermove", move);
-    v.addEventListener("pointerup", up, { once: true });
+    v.addEventListener("pointerup", end);
+    v.addEventListener("pointercancel", end);
   });
   v.addEventListener("dblclick", e => {
     const r = v.getBoundingClientRect();
@@ -274,8 +288,8 @@ function setSmooth(on) { st.smooth = on; if (st.orig) drawOriginal(st.orig); lay
 document.querySelectorAll("[data-mode]").forEach(b => b.onclick = () => setMode(b.dataset.mode));
 $("#blink").onclick = toggleBlink;
 $("#smooth").onclick = () => setSmooth(!st.smooth);
-$("#prev").onclick = () => show(st.i - 1);
-$("#next").onclick = () => show(st.i + 1);
+$("#prev").onclick = () => show(st.want - 1);
+$("#next").onclick = () => show(st.want + 1);
 $("#page").onchange = e => show(+e.target.value);
 $("#helpbtn").onclick = () => { const h = $("#help"); h.style.display = h.style.display === "block" ? "none" : "block"; };
 
@@ -285,7 +299,7 @@ addEventListener("keydown", e => {
   if (k === " ") { e.preventDefault(); if (!st.held) { st.held = true; layout(); } return; }
   const [vw, vh] = viewSize();
   const acts = {
-    ArrowLeft: () => show(st.i - 1), ArrowRight: () => show(st.i + 1), PageUp: () => show(st.i - 1), PageDown: () => show(st.i + 1),
+    ArrowLeft: () => show(st.want - 1), ArrowRight: () => show(st.want + 1), PageUp: () => show(st.want - 1), PageDown: () => show(st.want + 1),
     Home: () => show(0), End: () => show(st.pages.length - 1),
     1: () => setMode("flicker"), 2: () => setMode("side"), 3: () => setMode("diff"),
     f: () => { st.showO = !st.showO; layout(); }, b: toggleBlink, s: () => setSmooth(!st.smooth),
