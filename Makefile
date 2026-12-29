@@ -1,6 +1,5 @@
 BINDIR       := $(CURDIR)/bin
 INSTALL_PATH ?= /usr/local/bin
-DIST_DIRS    := find * -type d -exec
 PLATFORMS    := darwin/arm64 darwin/amd64 linux/arm64 linux/amd64
 BINNAME      ?= inkscale
 
@@ -36,6 +35,7 @@ all: build
 
 # install dependencies (for docker caching)
 
+.PHONY: deps
 deps:
 	go mod download
 	go mod verify
@@ -66,7 +66,7 @@ install: build
 # Release
 
 # Build for all platforms
-cross-build: LDFLAGS += -extldflags "-static"
+.PHONY: cross-build $(PLATFORMS)
 cross-build: $(PLATFORMS)
 	@echo "Build complete for all platforms."
 
@@ -81,13 +81,12 @@ $(PLATFORMS):
 
 .PHONY: dist
 dist:
-	( \
-		cd dist && \
-		$(DIST_DIRS) cp ../LICENSE {} \; && \
-		$(DIST_DIRS) cp ../README.md {} \; && \
-		$(DIST_DIRS) tar -czf inkscale-${VERSION}-{}.tar.gz {} \; && \
-		$(DIST_DIRS) zip -r inkscale-${VERSION}-{}.zip {} \; \
-	)
+	cd dist && for d in */; do \
+		d=$${d%/}; \
+		cp ../LICENSE ../README.md "$$d"/ && \
+		tar -czf "inkscale-$(VERSION)-$$d.tar.gz" "$$d" && \
+		zip -qr "inkscale-$(VERSION)-$$d.zip" "$$d" || exit 1; \
+	done
 
 
 # Misc

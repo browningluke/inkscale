@@ -12,14 +12,15 @@ make clean
 
 The module targets **Go 1.24**; CI pins it. When adding dependencies, pin versions whose `go.mod` declares ≤ 1.24 (for example `GOTOOLCHAIN=go1.24.0 go get …`), or `go get` will raise the module's Go version. Use the same versions as mangathr where they overlap.
 
-`make build` also rebuilds when `*.html` changes (embedded files). Version info is injected with `-ldflags "-X main.version=… -X main.commit=…"`. `.github/workflows/go-build.yml` publishes release archives on `v*.*.*` tags. Docker: `docker/build/Dockerfile` makes one linux/amd64 image (upscayl-bin has no linux/arm64 build). It contains inkscale, upscayl-bin and the Real-ESRGAN models, both downloaded with pinned checksums, plus libjxl-tools and the Vulkan loader with Mesa drivers: radv/anv for `--device /dev/dri`, lavapipe as the CPU fallback. NVIDIA's driver comes from the NVIDIA Container Toolkit (`--gpus all`). `.github/workflows/docker-publish.yml` builds it and runs a real upscale on the runner's CPU before pushing to ghcr.io: `:main`/`:sha-…` on every push, `:latest`/`:X.Y.Z` on release tags. Lavapipe crashes under Docker Desktop's x86 emulation on Apple Silicon (no AVX/F16C), so test the image on x86, or rely on CI. Bumping upscayl-bin or the models means changing the version and checksum ARGs together.
+`make build` also rebuilds when `*.html` changes (embedded files). Version info is injected with `-ldflags "-X main.version=… -X main.commit=…"`. `.github/workflows/test.yml` runs `make test` on every branch push and pull request. `.github/workflows/go-build.yml` publishes release archives on `v*.*.*` tags. Docker: `docker/build/Dockerfile` makes one linux/amd64 image (upscayl-bin has no linux/arm64 build). It contains inkscale, upscayl-bin and the Real-ESRGAN models, both downloaded with pinned checksums, plus libjxl-tools and the Vulkan loader with Mesa drivers: radv/anv for `--device /dev/dri`, lavapipe as the CPU fallback. NVIDIA's driver comes from the NVIDIA Container Toolkit (`--gpus all`). `.github/workflows/docker-publish.yml` runs `test.yml` first, then builds it and runs a real upscale on the runner's CPU before pushing to ghcr.io: `:main`/`:sha-…` on every push, `:latest`/`:X.Y.Z` on release tags. Lavapipe crashes under Docker Desktop's x86 emulation on Apple Silicon (no AVX/F16C), so test the image on x86, or rely on CI. Bumping upscayl-bin or the models means changing the version and checksum ARGs together.
 
 ## Architecture
 
 ```
 cmd/inkscale/       Cobra root (upscale) + `models`. Thin: flags → config → core → render.
 internal/
-  config/           Load(path, required): YAML onto Default(), KnownFields (typos are errors), Validate() (also expands ~/).
+  config/           Load(path, required): YAML onto Default(), KnownFields (typos are errors). Callers apply flags,
+                    then call Validate() once (it also expands ~/ in every path and command).
   upscale/          Upscaler: upscayl-bin (realesrgan-ncnn-vulkan fork) + models dir (New, Models, Check, Run); Exec runs a config.Tool (decoders, cjxl).
   core/             Upscale: find chapters → per chapter: pages → tmp/in (decode non-readable) → realesrgan → JXL (cjxl) or JPEG → .part → rename.
                     chapter.go: findChapters/openChapter/writers, copied from mangathr's convert.

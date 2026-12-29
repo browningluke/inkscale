@@ -105,7 +105,8 @@ How it behaves:
   with `-f jpg`).
 - **Safety:** each chapter is built in a temporary folder and a `.part` file, and moved into
   place only when every page made it. A failure, or Ctrl-C, leaves no output behind and never
-  touches the original. `--rm` deletes the original only after a successful upscale.
+  touches the original. `--rm` deletes the original only after a successful upscale. A second
+  Ctrl-C quits at once, without cleaning up.
 - **Exit code:** 1 if any chapter failed. Errors include realesrgan's own last message.
 
 Chapters run one at a time: realesrgan already uses the whole GPU. Decoding and encoding use
@@ -186,8 +187,9 @@ inkscale recognises those names, so they won't be upscaled again.
 ## Config
 
 `~/.config/inkscale/config.yml` (or `$XDG_CONFIG_HOME/inkscale/config.yml`, `--config`, or
-`$INKSCALE_CONFIG`). The file is optional; flags override it. All keys and their defaults are
-in [examples/config.yml](examples/config.yml). Unknown keys are errors.
+`$INKSCALE_CONFIG`). The file is optional; flags override it, and values are checked after flags
+apply. A leading `~/` is expanded in every path and command. All keys and their defaults are in
+[examples/config.yml](examples/config.yml). Unknown keys are errors.
 
 ```yaml
 realesrgan:
