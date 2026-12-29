@@ -17,7 +17,11 @@ env:
 # One image, linux/amd64 only (upscayl-bin has no linux/arm64 build):
 #   :latest  :X.Y.Z  :X.Y  only on a release tag;  :main  :sha-abc1234  on every push.
 jobs:
+  test:
+    uses: ./.github/workflows/test.yml
+
   build:
+    needs: test
     runs-on: ubuntu-latest
     permissions:
       contents: read
