@@ -116,21 +116,40 @@ func skip(d fs.DirEntry) error {
 }
 
 // isChapterDir reports whether dir is a chapter of loose images: it has images
-// directly inside and no archives. A folder holding archives is a series or
-// library folder, even with a cover.jpg beside its volumes.
+// directly inside, and neither it nor its subfolders hold archives or (for
+// subfolders) images directly. Such a folder is a series or library folder, even
+// with a cover.jpg beside its volumes; its loose files are left alone.
+// ponytail: so Ch 01/extras/credits.png makes extras/ the chapter and Ch 01's own pages
+// are skipped; nothing is lost, but a deeper rule would need page counts.
 func isChapterDir(dir string) bool {
+	images, archives := direct(dir)
+	if !images || archives {
+		return false
+	}
 	ents, _ := os.ReadDir(dir)
-	images := false
 	for _, e := range ents {
-		switch {
-		case e.IsDir(), junk(e.Name()):
-		case isArchive(e.Name()):
-			return false
-		case isImage(e.Name()):
+		if e.IsDir() && !junk(e.Name()) {
+			if i, a := direct(filepath.Join(dir, e.Name())); i || a {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// direct reports whether dir has images, and archives, directly inside.
+func direct(dir string) (images, archives bool) {
+	ents, _ := os.ReadDir(dir)
+	for _, e := range ents {
+		switch n := e.Name(); {
+		case e.IsDir(), junk(n):
+		case isArchive(n):
+			archives = true
+		case isImage(n):
 			images = true
 		}
 	}
-	return images
+	return images, archives
 }
 
 // displayDir shows dir relative to the working directory when it's inside it.

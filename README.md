@@ -81,14 +81,16 @@ inkscale ~/manga/Series --rm               # delete each original once its upsca
 | `-q, --quality` | JPEG quality for `-f jpg` (default 80) |
 | `-d, --dest` | output folder (default: beside each original). Folders under each path given are kept: `inkscale ~/manga -d out` writes `out/Series/Vol 01 (2x) (…).cbz` |
 | `--rm` | delete each original after its upscale is written. It asks first; `-y` skips the question, and is required when not in a terminal. |
-| `-L, --follow-symlinks` | search symlinked folders and upscale symlinked files. Outputs go beside the link, and `--rm` removes the link, not its target |
+| `-L, --follow-symlinks` | search symlinked folders and upscale symlinked files. A chapter reached through a link keeps that path: its output goes beside it, and when the chapter itself is the link, `--rm` removes the link, not its target |
 | `--dry-run` | list chapters and page counts, and the chapters that would fail before upscaling (no decoder, name clashes); change nothing |
 | `--json` | print results as JSON |
 
 How it behaves:
 
 - **Searching folders:** a chapter is a `.cbz` or `.zip` file, or a folder with images directly
-  inside. Symlinks are skipped unless `-L` is given. macOS and Windows clutter (`__MACOSX/`,
+  inside. A folder whose subfolders also hold images or archives directly is a series folder
+  instead: it's searched, and its own loose images (a cover) are left alone. Files deeper in a
+  chapter folder are part of it, and copied. Symlinks are skipped unless `-L` is given. macOS and Windows clutter (`__MACOSX/`,
   `._*`, `.DS_Store`, `Thumbs.db`) is ignored everywhere and left out of the output.
 - **No double work:** chapters whose name already carries an upscale tag (`(2x) (model)`) are
   left out. Chapters whose output already exists are skipped. Re-running on a library only does

@@ -329,7 +329,7 @@ func TestDestStructure(t *testing.T) {
 	}
 }
 
-// --rm on a folder chapter: subfolders are upscaled and copied too, so nothing is lost.
+// --rm on a folder chapter: subfolders are copied too, so nothing is lost.
 // macOS junk is neither a page nor copied.
 func TestRemoveDirSubfolders(t *testing.T) {
 	a := newApp(t, "")
@@ -341,9 +341,8 @@ func TestRemoveDirSubfolders(t *testing.T) {
 	os.WriteFile(filepath.Join(dir, ".DS_Store"), []byte("x"), 0o644)
 	os.WriteFile(filepath.Join(dir, "__MACOSX", "._01.png"), []byte("x"), 0o644)
 	os.WriteFile(filepath.Join(dir, "extra", "notes.txt"), []byte("keep me"), 0o644)
-	os.WriteFile(filepath.Join(dir, "extra", "02.png"), greyPNGBytes(), 0o644)
 	res, err := a.Upscale(context.Background(), []string{dir}, Opts{Remove: true})
-	if err != nil || res[0].Err != "" || !res[0].Removed || res[0].Pages != 2 {
+	if err != nil || res[0].Err != "" || !res[0].Removed || res[0].Pages != 1 {
 		t.Fatalf("%+v %v", res, err)
 	}
 	var got []string
@@ -355,7 +354,7 @@ func TestRemoveDirSubfolders(t *testing.T) {
 		}
 		return nil
 	})
-	if strings.Join(got, ",") != "01.jpg,extra/02.jpg,extra/notes.txt" {
+	if strings.Join(got, ",") != "01.jpg,extra/notes.txt" {
 		t.Fatalf("output holds %v", got)
 	}
 }
@@ -504,6 +503,45 @@ func TestModelsDirName(t *testing.T) {
 	cfg.Command, cfg.Models = os.Args[0], t.TempDir()
 	if _, err := upscale.New(cfg); err == nil || !strings.Contains(err.Error(), `must contain "models"`) {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+// A folder whose subfolders hold images is a series: its own images are left
+// alone, even by --rm.
+func TestSeriesOfFolders(t *testing.T) {
+	a := newApp(t, "")
+	series := filepath.Join(t.TempDir(), "Series")
+	os.MkdirAll(filepath.Join(series, "Vol 01"), 0o755)
+	os.WriteFile(filepath.Join(series, "cover.png"), greyPNGBytes(), 0o644)
+	os.WriteFile(filepath.Join(series, "Vol 01", "01.png"), greyPNGBytes(), 0o644)
+	res, err := a.Upscale(context.Background(), []string{series}, Opts{Remove: true})
+	if err != nil || len(res) != 1 || res[0].Path != filepath.Join(series, "Vol 01") || !res[0].Removed {
+		t.Fatalf("%+v %v", res, err)
+	}
+	if _, err := os.Stat(filepath.Join(series, "cover.png")); err != nil {
+		t.Error(err)
+	}
+}
+
+// dest is made before the upscale, so a bad one fails first; a failed chapter leaves no empty folders.
+func TestDestFailsEarly(t *testing.T) {
+	a := newApp(t, "fail")
+	lib, tmp := t.TempDir(), t.TempDir()
+	os.Mkdir(filepath.Join(lib, "A"), 0o755)
+	writeCBZ(t, filepath.Join(lib, "A", "v.cbz"), map[string][]byte{"01.jpg": colorJPG()})
+	a.Cfg.Dest = filepath.Join(tmp, "file")
+	os.WriteFile(a.Cfg.Dest, nil, 0o644)
+	res, err := a.Upscale(context.Background(), []string{lib}, Opts{})
+	if err != nil || !strings.Contains(res[0].Err, "not a directory") {
+		t.Fatalf("%+v %v", res, err)
+	}
+	a.Cfg.Dest = filepath.Join(tmp, "out")
+	res, err = a.Upscale(context.Background(), []string{lib}, Opts{})
+	if err != nil || !strings.Contains(res[0].Err, "vkCreateInstance") {
+		t.Fatalf("%+v %v", res, err)
+	}
+	if _, err := os.Stat(a.Cfg.Dest); !os.IsNotExist(err) {
+		t.Errorf("dest left behind: %v", err)
 	}
 }
 

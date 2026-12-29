@@ -13,6 +13,7 @@ import (
 	"image/jpeg"
 	"image/png"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -309,6 +310,16 @@ func (a *App) chapter(ctx context.Context, path, out string, r *Result) (err err
 		r.Before += p.size
 	}
 	r.Pages = len(pages)
+	// Before the upscale, so a wrong or read-only dest fails at once, not after the GPU work.
+	undo, err := mkdirs(filepath.Dir(out))
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if err != nil {
+			undo()
+		}
+	}()
 
 	tmp, err := os.MkdirTemp("", "inkscale-")
 	if err != nil {
@@ -402,8 +413,10 @@ func (a *App) chapter(ctx context.Context, path, out string, r *Result) (err err
 	err = a.each(ctx, pages, func(ctx context.Context, p *page) error {
 		defer bar.Add(1)
 		src := filepath.Join(up, p.id+".png")
-		if _, err := os.Stat(src); err != nil { // checked here: cjxl would only say "exit status 1"
+		if _, err := os.Stat(src); errors.Is(err, fs.ErrNotExist) { // checked here: cjxl would only say "exit status 1"
 			return fmt.Errorf("%s: realesrgan wrote no output", p.name)
+		} else if err != nil {
+			return fmt.Errorf("%s: %w", p.name, err)
 		}
 		if err := a.encode(ctx, src, filepath.Join(enc, p.id+"."+a.Cfg.Format), p.gray); err != nil {
 			return fmt.Errorf("%s: %w", p.name, err)
@@ -415,9 +428,6 @@ func (a *App) chapter(ctx context.Context, path, out string, r *Result) (err err
 	}
 
 	// 4. Write the chapter in its original order, then move it into place.
-	if err := os.MkdirAll(filepath.Dir(out), 0o755); err != nil {
-		return err
-	}
 	part := out + ".part"
 	wr, err := openWriter(part, isDir)
 	if err != nil {
@@ -454,6 +464,25 @@ func (a *App) chapter(ctx context.Context, path, out string, r *Result) (err err
 		return ctx.Err()
 	}
 	return os.Rename(part, out)
+}
+
+// mkdirs makes dir; undo removes the folders it made, if they're still empty.
+func mkdirs(dir string) (undo func(), err error) {
+	var made []string // deepest first
+	for d := dir; d != filepath.Dir(d); d = filepath.Dir(d) {
+		if _, err := os.Stat(d); err == nil {
+			break
+		}
+		made = append(made, d)
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return nil, err
+	}
+	return func() {
+		for _, d := range made {
+			os.Remove(d)
+		}
+	}, nil
 }
 
 // each runs fn on every page, `workers` at a time; the first error stops the rest.
