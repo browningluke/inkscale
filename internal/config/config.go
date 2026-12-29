@@ -75,12 +75,13 @@ func Path() string {
 }
 
 // Load reads path onto the defaults. A missing file is fine unless required
-// (it was named with --config or $INKSCALE_CONFIG).
+// (it was named with --config or $INKSCALE_CONFIG). Call Validate once flags
+// are applied.
 func Load(path string, required bool) (Config, error) {
 	c := Default()
 	b, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) && !required {
-		return c, c.Validate()
+		return c, nil
 	}
 	if err != nil {
 		return c, err
@@ -90,13 +91,11 @@ func Load(path string, required bool) (Config, error) {
 	if err := dec.Decode(&c); err != nil && !errors.Is(err, io.EOF) {
 		return c, fmt.Errorf("%s: %w", path, err)
 	}
-	if err := c.Validate(); err != nil {
-		return c, fmt.Errorf("%s: %w", path, err)
-	}
 	return c, nil
 }
 
-// Validate checks values; flags are applied before it's called again.
+// Validate checks values, normalises decoder extensions and expands a leading
+// "~/" in paths and commands. Call it once, after flags are applied.
 func (c *Config) Validate() error {
 	var errs []error
 	if c.RealESRGAN.Command == "" {
@@ -117,7 +116,7 @@ func (c *Config) Validate() error {
 	if c.RealESRGAN.Tile < 0 {
 		errs = append(errs, fmt.Errorf("realesrgan.tile %d: must be ≥ 0", c.RealESRGAN.Tile))
 	}
-	for _, p := range []*string{&c.RealESRGAN.Command, &c.RealESRGAN.Models, &c.Dest} {
+	for _, p := range []*string{&c.RealESRGAN.Command, &c.RealESRGAN.Models, &c.Dest, &c.JXL.Command} {
 		*p = home(*p)
 	}
 	if c.Format != "jpg" && c.Format != "jxl" {
@@ -137,6 +136,7 @@ func (c *Config) Validate() error {
 		case !hasPaths(d.Args):
 			errs = append(errs, fmt.Errorf("decoders.%s.args must contain {in} and {out}", ext))
 		}
+		d.Command = home(d.Command)
 		norm[key] = d
 	}
 	c.Decoders = norm

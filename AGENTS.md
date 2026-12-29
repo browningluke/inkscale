@@ -19,7 +19,8 @@ The module targets **Go 1.24**; CI pins it. When adding dependencies, pin versio
 ```
 cmd/inkscale/       Cobra root (upscale) + `models`. Thin: flags → config → core → render.
 internal/
-  config/           Load(path, required): YAML onto Default(), KnownFields (typos are errors), Validate() (also expands ~/).
+  config/           Load(path, required): YAML onto Default(), KnownFields (typos are errors). Callers apply flags,
+                    then call Validate() once (it also expands ~/ in every path and command).
   upscale/          Upscaler: upscayl-bin (realesrgan-ncnn-vulkan fork) + models dir (New, Models, Check, Run); Exec runs a config.Tool (decoders, cjxl).
   core/             Upscale: find chapters → per chapter: pages → tmp/in (decode non-readable) → realesrgan → JXL (cjxl) or JPEG → .part → rename.
                     chapter.go: findChapters/openChapter/writers, copied from mangathr's convert.

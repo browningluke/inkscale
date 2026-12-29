@@ -186,8 +186,9 @@ inkscale recognises those names, so they won't be upscaled again.
 ## Config
 
 `~/.config/inkscale/config.yml` (or `$XDG_CONFIG_HOME/inkscale/config.yml`, `--config`, or
-`$INKSCALE_CONFIG`). The file is optional; flags override it. All keys and their defaults are
-in [examples/config.yml](examples/config.yml). Unknown keys are errors.
+`$INKSCALE_CONFIG`). The file is optional; flags override it, and values are checked after flags
+apply. A leading `~/` is expanded in every path and command. All keys and their defaults are in
+[examples/config.yml](examples/config.yml). Unknown keys are errors.
 
 ```yaml
 realesrgan:

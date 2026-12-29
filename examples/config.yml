@@ -1,5 +1,6 @@
 # inkscale config: ~/.config/inkscale/config.yml ($XDG_CONFIG_HOME, or --config / $INKSCALE_CONFIG).
-# Every key is optional; these are the defaults. Flags (-m, -s, -q, -d) override them.
+# Every key is optional; these are the defaults. Flags (-m, -s, -f, -q, -d) override them.
+# A leading ~/ is expanded in every path and command.
 
 realesrgan:
   command: upscayl-bin              # path, or a name in PATH
