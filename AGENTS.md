@@ -22,7 +22,8 @@ internal/
   config/           Load(path, required): YAML onto Default(), KnownFields (typos are errors), Validate() (also expands ~/).
   upscale/          Upscaler: upscayl-bin (realesrgan-ncnn-vulkan fork) + models dir (New, Models, Check, Run); Exec runs a config.Tool (decoders, cjxl).
   core/             Upscale: find chapters → per chapter: pages → tmp/in (decode non-readable) → realesrgan → JXL (cjxl) or JPEG → .part → rename.
-                    chapter.go: findChapters/openChapter/writers, copied from mangathr's convert.
+                    chapter.go: findChapters (paths as named: -L keeps link paths; folders relative to each root for
+                    --dest)/openChapter (recursive for folders, junk() filtered; compare uses it too)/writers.
                     compare.go + compare.html (embedded): `inkscale compare`, a 127.0.0.1 server and a page with no
                     external assets. Pages the browser can't decode go through the page's decoder, as PNM for djxl
                     (raw: the browser builds an ImageData, no decoding). The browser keeps ±2 pages as ImageBitmaps.
@@ -42,7 +43,8 @@ Errors are plain `error`s returned up to `main`, which prints them and exits 1 (
 
 - **Output name:** `<stem> (<N>x) (<model>)` (+ `.cbz` for archives). This is the tag mangatools used, and `upscaled()` uses it to leave tagged chapters out. Changing it makes existing libraries get upscaled twice.
 - **Format tag:** a trailing format tag (`(jxl)`, `(avif)`, `(webp)`; mangathr's `{converted}` block) is dropped from the input's name, because the pages are re-encoded. With `format: jxl` the output gets ` (jxl)` after the upscale tag, as mangathr would tag it.
-- **Originals:** never modified. `--rm` deletes one only after its output has been renamed into place.
+- **Originals:** never modified. `--rm` deletes one only after its output has been renamed into place, so
+  everything in a chapter (subfolders included) must reach its output.
 - **Greyscale pages** (`gray.go`): a page counts as grey only if every pixel is exactly neutral, so the 1-channel output loses nothing. Grey JPEGs go through `lumaOnlyDQT`, because Go's encoder writes an unused chroma table that makes libjxl refuse lossless recompression, which would break `mangathr convert` on inkscale's output. Keep that step.
 - **Tool knowledge:** the upscaler is `upscayl-bin`, not xinntao's `realesrgan-ncnn-vulkan`. inkscale passes `-z` (model scale) and never `-s`, because `-s` makes upscayl-bin resize its output afterwards, even when the size doesn't change. Its CLI flags live only in `upscale.Run`, and the model-file naming (`<model>-x<N>.param`, or plain = 4x) only in `upscale.Models`.
 

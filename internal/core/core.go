@@ -1,5 +1,5 @@
 // Package core is everything inkscale does: find chapters, upscale their pages
-// with realesrgan and write them back as JPEG.
+// with realesrgan and write them back as JPEG XL or JPEG.
 package core
 
 import (
@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"image"
 	"image/draw"
+	_ "image/gif" // pages Go decodes for realesrgan; see goDecodes
 	"image/jpeg"
 	"image/png"
 	"io"
@@ -20,6 +21,8 @@ import (
 	"strings"
 	"time"
 
+	_ "golang.org/x/image/bmp"
+	_ "golang.org/x/image/tiff"
 	"golang.org/x/sync/errgroup"
 
 	"github.com/browningluke/inkscale/internal/config"
@@ -58,12 +61,16 @@ type Result struct {
 var tagRe = regexp.MustCompile(` \(\dx\) \([^()]+\)$`)
 
 // formatRe matches a format tag left by a converter (mangathr's {converted}
-// block, or mangatools): the output pages are JPEG, so it no longer applies.
+// block, or mangatools): the output pages are re-encoded, so it no longer applies.
 var formatRe = regexp.MustCompile(`(?i) \((jxl|avif|webp)\)$`)
 
 // Output is where path's upscale goes: "<stem> (<scale>x) (<model>)", .cbz for
 // archives, in dest or beside path.
-func (a *App) Output(path string) string {
+func (a *App) Output(path string) string { return a.output(path, ".") }
+
+// output is Output for a chapter found in folder rel under its root: dest
+// keeps that structure, so same-named volumes of two series don't clash.
+func (a *App) output(path, rel string) string {
 	isDir := !isArchive(path)
 	stem := filepath.Base(path)
 	if !isDir {
@@ -77,11 +84,10 @@ func (a *App) Output(path string) string {
 	if !isDir {
 		name += ".cbz"
 	}
-	dir := a.Cfg.Dest
-	if dir == "" {
-		dir = filepath.Dir(path)
+	if a.Cfg.Dest == "" {
+		return filepath.Join(filepath.Dir(path), name)
 	}
-	return filepath.Join(dir, name)
+	return filepath.Join(a.Cfg.Dest, rel, name)
 }
 
 func upscaled(path string) bool {
@@ -109,27 +115,15 @@ func (a *App) Upscale(ctx context.Context, paths []string, o Opts) ([]Result, er
 	if _, err := exec.LookPath(a.Cfg.JXL.Command); a.Cfg.Format == "jxl" && err != nil {
 		return nil, fmt.Errorf("jxl.command: %q not found (install libjxl, e.g. brew install jpeg-xl)", a.Cfg.JXL.Command)
 	}
-	if a.Cfg.Dest != "" {
-		if err := os.MkdirAll(a.Cfg.Dest, 0o755); err != nil {
-			return nil, err
-		}
-	}
-	found, err := findChapters(paths, o.FollowSymlinks)
+	all, err := findChapters(paths, o.FollowSymlinks)
 	if err != nil {
 		return nil, err
 	}
-	var chapters []string
-	outputs := map[string]string{} // output → chapter
-	for _, p := range found {
-		if upscaled(p) {
-			continue
+	var chapters []found
+	for _, c := range all {
+		if !upscaled(c.path) {
+			chapters = append(chapters, c)
 		}
-		out := a.Output(p)
-		if other, ok := outputs[out]; ok {
-			return nil, fmt.Errorf("%s and %s would both be upscaled to %s", other, p, out)
-		}
-		outputs[out] = p
-		chapters = append(chapters, p)
 	}
 	if len(chapters) == 0 {
 		return nil, errors.New("no chapters (cbz/zip files or directories of images) to upscale")
@@ -138,32 +132,42 @@ func (a *App) Upscale(ctx context.Context, paths []string, o Opts) ([]Result, er
 	w := a.Out
 	var res []Result
 	lastDir := ""
-	for _, p := range chapters {
+	outputs := map[string]string{} // output → chapter
+	for _, c := range chapters {
+		p := c.path
 		if dir := filepath.Dir(p); dir != lastDir { // chapters are grouped under their folder
 			fmt.Fprintln(w, ui.PathLine("", displayDir(dir)+string(filepath.Separator), ""))
 			lastDir = dir
 		}
 		name := filepath.Base(p)
-		r := Result{Path: p, Output: a.Output(p)}
+		r := Result{Path: p, Output: a.output(p, c.rel)}
 		if ctx.Err() != nil {
 			r.Err = ctx.Err().Error()
 			res = append(res, r)
 			continue
 		}
-		if _, err := os.Lstat(r.Output); err == nil {
+		var err error
+		if other, ok := outputs[r.Output]; ok {
+			err = fmt.Errorf("%s is upscaled to the same output, %s", other, r.Output)
+		}
+		outputs[r.Output] = p
+		if _, lerr := os.Lstat(r.Output); err == nil && lerr == nil {
 			r.Skipped = true
 			fmt.Fprintln(w, ui.Line("  - ", name, "  (already upscaled)"))
 			res = append(res, r)
 			continue
 		}
-		var err error
-		if o.DryRun {
-			r.Pages, r.Before, err = count(p)
-		} else {
+		switch {
+		case err != nil:
+		case o.DryRun:
+			r.Pages, r.Before, err = a.count(p)
+		default:
 			start := time.Now()
 			err = a.chapter(ctx, p, r.Output, &r)
 			if err == nil && o.Remove {
-				if err = os.RemoveAll(p); err == nil {
+				if err = os.RemoveAll(p); err != nil { // a re-run skips it: say where the upscale is
+					err = fmt.Errorf("upscaled to %s, but removing the original failed: %w", r.Output, err)
+				} else {
 					r.Removed = true
 				}
 			}
@@ -236,21 +240,49 @@ func Failed(rs []Result) bool {
 	return false
 }
 
-// count is the dry run: pages and their bytes.
-func count(path string) (pages int, size int64, err error) {
+// count is the dry run: pages and their bytes, or the error the upscale would stop on before realesrgan.
+func (a *App) count(path string) (pages int, size int64, err error) {
 	entries, release, err := openChapter(path, !isArchive(path))
 	if err != nil {
 		return 0, 0, err
 	}
 	defer release()
-	for _, e := range entries {
-		if isImage(e.name) {
-			pages++
-			size += e.size
-		}
+	ps, _, err := a.split(entries)
+	for _, p := range ps {
+		size += p.size
 	}
-	return pages, size, nil
+	return len(ps), size, err
 }
+
+// split sorts a chapter's entries into pages and other files (ComicInfo.xml…,
+// copied as-is). It fails on what would stop the upscale: a page format with no
+// decoder, two pages with one output name, or no pages at all.
+func (a *App) split(entries []entry) (pages []*page, other []entry, err error) {
+	names := map[string]string{} // output name → source name
+	for _, e := range entries {
+		if !isImage(e.name) {
+			other = append(other, e)
+			continue
+		}
+		x := ext(e.name)
+		if _, ok := a.Cfg.Decoders[x]; !ok && !readable[x] && !goDecodes[x] {
+			return nil, nil, fmt.Errorf("%s: no decoder for %s pages (add one under decoders)", e.name, x)
+		}
+		n := a.pageName(e.name)
+		if prev, ok := names[n]; ok {
+			return nil, nil, fmt.Errorf("%s and %s would both become %s", prev, e.name, n)
+		}
+		names[n] = e.name
+		pages = append(pages, &page{entry: e, id: fmt.Sprintf("%04d", len(pages)+1)})
+	}
+	if len(pages) == 0 {
+		return nil, nil, errors.New("no pages")
+	}
+	return pages, other, nil
+}
+
+// goDecodes are page formats decoded in Go when no decoder is configured.
+var goDecodes = map[string]bool{".gif": true, ".bmp": true, ".tif": true, ".tiff": true}
 
 // page is one image of a chapter on its way through the pipeline.
 type page struct {
@@ -269,33 +301,12 @@ func (a *App) chapter(ctx context.Context, path, out string, r *Result) (err err
 	}
 	defer release()
 
-	var pages []*page
-	var other []entry
-	names := map[string]string{} // output name → source name
-	for _, e := range entries {
-		if !isImage(e.name) {
-			other = append(other, e) // ComicInfo.xml…: copied as-is
-			continue
-		}
-		if !readable[ext(e.name)] {
-			if _, ok := a.Cfg.Decoders[ext(e.name)]; !ok {
-				return fmt.Errorf("%s: no decoder for %s pages (add one under decoders)", e.name, ext(e.name))
-			}
-		}
-		if prev, ok := names[a.pageName(e.name)]; ok {
-			return fmt.Errorf("%s and %s would both become %s", prev, e.name, a.pageName(e.name))
-		}
-		names[a.pageName(e.name)] = e.name
-		pages = append(pages, &page{entry: e, id: fmt.Sprintf("%04d", len(pages)+1)})
-		r.Before += e.size
+	pages, other, err := a.split(entries)
+	if err != nil {
+		return err
 	}
-	for _, e := range other {
-		if _, ok := names[e.name]; ok {
-			return fmt.Errorf("%s would be overwritten by an upscaled page", e.name)
-		}
-	}
-	if len(pages) == 0 {
-		return errors.New("no pages")
+	for _, p := range pages {
+		r.Before += p.size
 	}
 	r.Pages = len(pages)
 
@@ -323,18 +334,27 @@ func (a *App) chapter(ctx context.Context, path, out string, r *Result) (err err
 		}
 		e := ext(p.name)
 		dst := filepath.Join(in, p.id+e)
-		if !readable[e] {
+		dec, hasDec := a.Cfg.Decoders[e]
+		switch {
+		case readable[e]:
+			err = os.WriteFile(dst, b, 0o600)
+		case hasDec:
 			src := filepath.Join(tmp, p.id+e)
 			if err := os.WriteFile(src, b, 0o600); err != nil {
 				return err
 			}
 			dst = filepath.Join(in, p.id+".png")
-			if err := upscale.Exec(ctx, a.Cfg.Decoders[e], src, dst); err != nil {
-				return fmt.Errorf("%s: %w", p.name, err)
-			}
+			err = upscale.Exec(ctx, dec, src, dst)
 			os.Remove(src)
-		} else if err := os.WriteFile(dst, b, 0o600); err != nil {
-			return err
+		default: // GIF, BMP, TIFF
+			dst = filepath.Join(in, p.id+".png")
+			var img image.Image
+			if img, _, err = image.Decode(bytes.NewReader(b)); err == nil {
+				err = writePNG(img, dst)
+			}
+		}
+		if err != nil {
+			return fmt.Errorf("%s: %w", p.name, err)
 		}
 		p.gray = isGray(dst)
 		return nil
@@ -370,6 +390,7 @@ func (a *App) chapter(ctx context.Context, path, out string, r *Result) (err err
 		return err
 	}
 	bar.Add(max(len(pages)-seen, 0)) // the last tick's worth
+	os.RemoveAll(in)                 // tmp is often tmpfs: free each copy once it's used
 
 	for _, p := range pages {
 		if p.gray {
@@ -380,20 +401,23 @@ func (a *App) chapter(ctx context.Context, path, out string, r *Result) (err err
 	// 3. up/0001.png → enc/0001.<format>.
 	err = a.each(ctx, pages, func(ctx context.Context, p *page) error {
 		defer bar.Add(1)
-		err := a.encode(ctx, filepath.Join(up, p.id+".png"), filepath.Join(enc, p.id+"."+a.Cfg.Format), p.gray)
-		if errors.Is(err, os.ErrNotExist) {
+		src := filepath.Join(up, p.id+".png")
+		if _, err := os.Stat(src); err != nil { // checked here: cjxl would only say "exit status 1"
 			return fmt.Errorf("%s: realesrgan wrote no output", p.name)
 		}
-		if err != nil {
+		if err := a.encode(ctx, src, filepath.Join(enc, p.id+"."+a.Cfg.Format), p.gray); err != nil {
 			return fmt.Errorf("%s: %w", p.name, err)
 		}
-		return nil
+		return os.Remove(src)
 	})
 	if err != nil {
 		return err
 	}
 
 	// 4. Write the chapter in its original order, then move it into place.
+	if err := os.MkdirAll(filepath.Dir(out), 0o755); err != nil {
+		return err
+	}
 	part := out + ".part"
 	wr, err := openWriter(part, isDir)
 	if err != nil {
@@ -507,6 +531,10 @@ func grayPNG(in, out string) error {
 	if err != nil {
 		return err
 	}
+	return writePNG(img, out)
+}
+
+func writePNG(img image.Image, out string) error {
 	f, err := os.Create(out)
 	if err != nil {
 		return err

@@ -6,9 +6,9 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
-	"sync"
 	"time"
 )
 
@@ -21,23 +21,33 @@ var readable = map[string]bool{".jpg": true, ".jpeg": true, ".png": true, ".webp
 func ext(name string) string   { return strings.ToLower(filepath.Ext(name)) }
 func isImage(name string) bool { return imageExts[ext(name)] }
 
+// junk is OS clutter, not part of a chapter: macOS resource forks (._*,
+// __MACOSX/) and folder metadata. It's never a page and never copied.
+func junk(name string) bool {
+	n := filepath.ToSlash(name)
+	base := path.Base(n)
+	return strings.HasPrefix(base, "._") || base == ".DS_Store" || base == "Thumbs.db" || strings.Contains("/"+n+"/", "/__MACOSX/")
+}
+
 // isArchive reports whether a file is a chapter archive (.cbz or .zip).
 func isArchive(name string) bool { e := ext(name); return e == ".cbz" || e == ".zip" }
 
+// found is one chapter from findChapters.
+type found struct {
+	path string // as named or walked: a symlink stays a link, so outputs and --rm use it, not its target
+	rel  string // path's folder relative to the root it was found under; "." for the root itself
+}
+
 // findChapters returns the archives and chapter directories (directories with
-// images directly inside) under paths. Each path is resolved first. Symlinks
-// met while walking are skipped, or with follow, resolved: folders are walked
-// once each (so cycles end) and chapters are returned by their real path, once.
-func findChapters(paths []string, follow bool) ([]string, error) {
-	var out []string
-	walked, found := map[string]bool{}, map[string]bool{} // real paths
-	var walk func(root string) error
-	walk = func(root string) error {
-		abs, err := filepath.Abs(root) // "." would otherwise name its output ". (2x) …"
-		if err != nil {
-			return err
-		}
-		real, err := filepath.EvalSymlinks(abs)
+// images directly inside) under roots. Symlinks met while walking are skipped,
+// or with follow, walked: each real folder once (so cycles end), and each real
+// chapter is returned once, by the first path that reached it.
+func findChapters(roots []string, follow bool) ([]found, error) {
+	var out []found
+	walked, seen := map[string]bool{}, map[string]bool{} // real paths
+	var walk func(root, path string) error
+	walk = func(root, path string) error {
+		real, err := filepath.EvalSymlinks(path)
 		if err != nil {
 			return err
 		}
@@ -49,23 +59,29 @@ func findChapters(paths []string, follow bool) ([]string, error) {
 			if err != nil {
 				return err
 			}
-			if strings.HasSuffix(d.Name(), ".part") {
+			lp := filepath.Join(path, strings.TrimPrefix(p, real)) // p as reached through path
+			if strings.HasSuffix(d.Name(), ".part") || (p != real && junk(d.Name())) {
 				return skip(d)
 			}
 			if d.Type()&fs.ModeSymlink != 0 {
 				if !follow {
 					return nil
 				}
-				if err := walk(p); err != nil && !errors.Is(err, fs.ErrNotExist) { // dangling links are ignored
+				if err := walk(root, lp); err != nil && !errors.Is(err, fs.ErrNotExist) { // dangling links are ignored
 					return err
 				}
 				return nil
 			}
 			add := func() {
-				if !found[p] {
-					found[p] = true
-					out = append(out, p)
+				if seen[p] {
+					return
 				}
+				seen[p] = true
+				rel, err := filepath.Rel(root, filepath.Dir(lp))
+				if lp == root || err != nil {
+					rel = "."
+				}
+				out = append(out, found{lp, rel})
 			}
 			if !d.IsDir() {
 				if isArchive(p) {
@@ -80,8 +96,12 @@ func findChapters(paths []string, follow bool) ([]string, error) {
 			return nil
 		})
 	}
-	for _, root := range paths {
-		if err := walk(root); err != nil {
+	for _, root := range roots {
+		abs, err := filepath.Abs(root) // "." would otherwise name its output ". (2x) …"
+		if err != nil {
+			return nil, err
+		}
+		if err := walk(abs, abs); err != nil {
 			return nil, err
 		}
 	}
@@ -103,7 +123,7 @@ func isChapterDir(dir string) bool {
 	images := false
 	for _, e := range ents {
 		switch {
-		case e.IsDir():
+		case e.IsDir(), junk(e.Name()):
 		case isArchive(e.Name()):
 			return false
 		case isImage(e.Name()):
@@ -117,9 +137,6 @@ func isChapterDir(dir string) bool {
 func displayDir(dir string) string {
 	wd, err := os.Getwd()
 	if err != nil {
-		return dir
-	}
-	if wd, err = filepath.EvalSymlinks(wd); err != nil { // chapter paths are resolved too
 		return dir
 	}
 	if rel, err := filepath.Rel(wd, dir); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
@@ -136,33 +153,45 @@ type entry struct {
 	read func() ([]byte, error)
 }
 
-// openChapter lists a chapter's files without reading them. release frees the
-// archive; it's safe to call more than once.
-func openChapter(path string, isDir bool) (entries []entry, release func() error, err error) {
+// openChapter lists a chapter's files without reading them, subfolders
+// included (so --rm loses nothing), junk left out. release frees the archive.
+func openChapter(dir string, isDir bool) (entries []entry, release func() error, err error) {
 	if isDir {
-		ents, err := os.ReadDir(path)
+		err := filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			if p != dir && junk(d.Name()) {
+				return skip(d)
+			}
+			if d.IsDir() {
+				return nil
+			}
+			info, err := os.Stat(p) // through symlinks
+			if err != nil {
+				return err
+			}
+			if info.IsDir() { // ponytail: a linked folder inside a chapter is left out; --rm removes only the link
+				return nil
+			}
+			name, err := filepath.Rel(dir, p)
+			if err != nil {
+				return err
+			}
+			entries = append(entries, entry{filepath.ToSlash(name), info.Size(), func() ([]byte, error) { return os.ReadFile(p) }})
+			return nil
+		})
 		if err != nil {
 			return nil, nil, err
 		}
-		for _, e := range ents {
-			info, err := e.Info()
-			if err != nil {
-				return nil, nil, err
-			}
-			if info.IsDir() {
-				continue
-			}
-			p := filepath.Join(path, e.Name())
-			entries = append(entries, entry{e.Name(), info.Size(), func() ([]byte, error) { return os.ReadFile(p) }})
-		}
 		return entries, func() error { return nil }, nil
 	}
-	z, err := zip.OpenReader(path)
+	z, err := zip.OpenReader(dir)
 	if err != nil {
 		return nil, nil, err
 	}
 	for _, f := range z.File {
-		if f.FileInfo().IsDir() {
+		if f.FileInfo().IsDir() || junk(f.Name) {
 			continue
 		}
 		entries = append(entries, entry{f.Name, int64(f.UncompressedSize64), func() ([]byte, error) {
@@ -174,7 +203,7 @@ func openChapter(path string, isDir bool) (entries []entry, release func() error
 			return io.ReadAll(rc)
 		}})
 	}
-	return entries, sync.OnceValue(z.Close), nil
+	return entries, z.Close, nil
 }
 
 // writer is a chapter being written: a cbz or a directory.

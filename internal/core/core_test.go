@@ -7,15 +7,19 @@ import (
 	"fmt"
 	"image"
 	"image/color"
+	"image/gif"
 	"image/jpeg"
 	"image/png"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
 	"sort"
 	"strings"
 	"testing"
+
+	"golang.org/x/image/bmp"
 
 	"github.com/browningluke/inkscale/internal/config"
 	"github.com/browningluke/inkscale/internal/upscale"
@@ -279,13 +283,138 @@ func TestRemove(t *testing.T) {
 	}
 }
 
+// Two chapters with one output: the second fails, the run goes on.
 func TestClash(t *testing.T) {
 	a := newApp(t, "")
 	dir := t.TempDir()
-	writeCBZ(t, filepath.Join(dir, "v.cbz"), map[string][]byte{"01.jpg": colorJPG()})
 	writeCBZ(t, filepath.Join(dir, "v (jxl).cbz"), map[string][]byte{"01.jpg": colorJPG()})
-	if _, err := a.Upscale(context.Background(), []string{dir}, Opts{}); err == nil || !strings.Contains(err.Error(), "would both be upscaled") {
-		t.Fatalf("err = %v", err)
+	writeCBZ(t, filepath.Join(dir, "v.cbz"), map[string][]byte{"01.jpg": colorJPG()})
+	res, err := a.Upscale(context.Background(), []string{dir}, Opts{Remove: true})
+	if err != nil || len(res) != 2 || res[0].Err != "" || !strings.Contains(res[1].Err, "same output") {
+		t.Fatalf("%+v %v", res, err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "v.cbz")); err != nil {
+		t.Error("original of the failed chapter removed")
+	}
+}
+
+// --dest keeps the folders under each root, so same-named volumes don't clash.
+// A dry run creates nothing.
+func TestDestStructure(t *testing.T) {
+	a := newApp(t, "")
+	lib, dest := t.TempDir(), filepath.Join(t.TempDir(), "out")
+	a.Cfg.Dest = dest
+	for _, s := range []string{"A", "B"} {
+		os.Mkdir(filepath.Join(lib, s), 0o755)
+		writeCBZ(t, filepath.Join(lib, s, "Vol 01.cbz"), map[string][]byte{"01.jpg": colorJPG()})
+	}
+	if _, err := a.Upscale(context.Background(), []string{lib}, Opts{DryRun: true}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(dest); !os.IsNotExist(err) {
+		t.Fatalf("dry run made dest: %v", err)
+	}
+	res, err := a.Upscale(context.Background(), []string{lib, filepath.Join(lib, "A", "Vol 01.cbz")}, Opts{})
+	if err != nil || len(res) != 2 || res[0].Err != "" || res[1].Err != "" {
+		t.Fatalf("%+v %v", res, err)
+	}
+	for _, s := range []string{"A", "B"} {
+		if _, err := os.Stat(filepath.Join(dest, s, "Vol 01 (2x) (realesr-animevideov3).cbz")); err != nil {
+			t.Error(err)
+		}
+	}
+	// A chapter named itself goes straight into dest.
+	if got := a.Output(filepath.Join(lib, "A", "Vol 01.cbz")); got != filepath.Join(dest, "Vol 01 (2x) (realesr-animevideov3).cbz") {
+		t.Errorf("Output = %s", got)
+	}
+}
+
+// --rm on a folder chapter: subfolders are upscaled and copied too, so nothing is lost.
+// macOS junk is neither a page nor copied.
+func TestRemoveDirSubfolders(t *testing.T) {
+	a := newApp(t, "")
+	dir := filepath.Join(t.TempDir(), "Chapter 1")
+	os.MkdirAll(filepath.Join(dir, "extra"), 0o755)
+	os.MkdirAll(filepath.Join(dir, "__MACOSX"), 0o755)
+	os.WriteFile(filepath.Join(dir, "01.png"), greyPNGBytes(), 0o644)
+	os.WriteFile(filepath.Join(dir, "._01.png"), []byte("resource fork"), 0o644)
+	os.WriteFile(filepath.Join(dir, ".DS_Store"), []byte("x"), 0o644)
+	os.WriteFile(filepath.Join(dir, "__MACOSX", "._01.png"), []byte("x"), 0o644)
+	os.WriteFile(filepath.Join(dir, "extra", "notes.txt"), []byte("keep me"), 0o644)
+	os.WriteFile(filepath.Join(dir, "extra", "02.png"), greyPNGBytes(), 0o644)
+	res, err := a.Upscale(context.Background(), []string{dir}, Opts{Remove: true})
+	if err != nil || res[0].Err != "" || !res[0].Removed || res[0].Pages != 2 {
+		t.Fatalf("%+v %v", res, err)
+	}
+	var got []string
+	out := dir + " (2x) (realesr-animevideov3)"
+	filepath.WalkDir(out, func(p string, d fs.DirEntry, err error) error {
+		if !d.IsDir() {
+			rel, _ := filepath.Rel(out, p)
+			got = append(got, filepath.ToSlash(rel))
+		}
+		return nil
+	})
+	if strings.Join(got, ",") != "01.jpg,extra/02.jpg,extra/notes.txt" {
+		t.Fatalf("output holds %v", got)
+	}
+}
+
+func TestJunkInArchive(t *testing.T) {
+	a := newApp(t, "")
+	src := filepath.Join(t.TempDir(), "c.cbz")
+	writeCBZ(t, src, map[string][]byte{"01.jpg": colorJPG(), "__MACOSX/._01.jpg": []byte("x"), "._02.jpg": []byte("x"), "Thumbs.db": []byte("x")})
+	res, err := a.Upscale(context.Background(), []string{src}, Opts{})
+	if err != nil || res[0].Err != "" {
+		t.Fatalf("%+v %v", res, err)
+	}
+	if names, _ := readCBZ(t, res[0].Output); strings.Join(names, ",") != "01.jpg" {
+		t.Fatalf("entries = %v", names)
+	}
+}
+
+// With -L, a symlinked chapter is upscaled beside the link, and --rm removes the link, not its target.
+func TestFollowSymlinkKeepsLink(t *testing.T) {
+	a := newApp(t, "")
+	real, lib := t.TempDir(), t.TempDir()
+	target := filepath.Join(real, "v.cbz")
+	writeCBZ(t, target, map[string][]byte{"01.jpg": colorJPG()})
+	os.Symlink(target, filepath.Join(lib, "v.cbz"))
+	res, err := a.Upscale(context.Background(), []string{lib}, Opts{FollowSymlinks: true, Remove: true})
+	if err != nil || len(res) != 1 || res[0].Err != "" {
+		t.Fatalf("%+v %v", res, err)
+	}
+	if want := filepath.Join(lib, "v (2x) (realesr-animevideov3).cbz"); res[0].Output != want {
+		t.Fatalf("output = %s, want %s", res[0].Output, want)
+	}
+	if _, err := os.Stat(target); err != nil {
+		t.Error("link target removed")
+	}
+	if _, err := os.Lstat(filepath.Join(lib, "v.cbz")); !os.IsNotExist(err) {
+		t.Error("link kept")
+	}
+}
+
+// GIF and BMP pages are decoded in Go; a dry run reports pages that have no decoder.
+func TestGoDecodersAndDryRun(t *testing.T) {
+	a := newApp(t, "")
+	img := image.NewPaletted(image.Rect(0, 0, 8, 6), color.Palette{color.Black, color.White})
+	var g, b bytes.Buffer
+	gif.Encode(&g, img, nil)
+	bmp.Encode(&b, img)
+	dir := t.TempDir()
+	writeCBZ(t, filepath.Join(dir, "ok.cbz"), map[string][]byte{"01.gif": g.Bytes(), "02.bmp": b.Bytes()})
+	writeCBZ(t, filepath.Join(dir, "no.cbz"), map[string][]byte{"01.heic": colorJPG()})
+	res, err := a.Upscale(context.Background(), []string{dir}, Opts{DryRun: true})
+	if err != nil || len(res) != 2 || !strings.Contains(res[0].Err, "no decoder for .heic") || res[1].Err != "" || res[1].Pages != 2 {
+		t.Fatalf("%+v %v", res, err)
+	}
+	res, err = a.Upscale(context.Background(), []string{filepath.Join(dir, "ok.cbz")}, Opts{})
+	if err != nil || res[0].Err != "" {
+		t.Fatalf("%+v %v", res, err)
+	}
+	if names, _ := readCBZ(t, res[0].Output); strings.Join(names, ",") != "01.jpg,02.jpg" {
+		t.Fatalf("entries = %v", names)
 	}
 }
 
@@ -356,6 +485,19 @@ func TestUpscaleJXL(t *testing.T) {
 	}
 }
 
+// A page realesrgan skipped is named as such, not as the encoder's failure.
+func TestUpscaleJXLMissingOutput(t *testing.T) {
+	a := newApp(t, "drop")
+	a.Cfg.Format = "jxl"
+	a.Cfg.JXL = config.Tool{Command: "sh", Args: []string{"-c", `cp "$1" "$2"`, "sh", "{in}", "{out}"}}
+	src := filepath.Join(t.TempDir(), "c.cbz")
+	writeCBZ(t, src, map[string][]byte{"01.jpg": colorJPG(), "02.jpg": colorJPG()})
+	res, err := a.Upscale(context.Background(), []string{src}, Opts{})
+	if err != nil || !strings.Contains(res[0].Err, "01.jpg: realesrgan wrote no output") {
+		t.Fatalf("%+v %v", res, err)
+	}
+}
+
 // upscayl-bin refuses a models folder whose path lacks "models"; inkscale says so up front.
 func TestModelsDirName(t *testing.T) {
 	cfg := config.Default().RealESRGAN
@@ -380,7 +522,11 @@ func TestFindSeriesFolder(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []string{filepath.Join(dir, "Chapter 2"), filepath.Join(dir, "Vol 1.cbz")}
-	if strings.Join(got, "|") != strings.Join(want, "|") {
+	var paths []string
+	for _, c := range got {
+		paths = append(paths, c.path)
+	}
+	if strings.Join(paths, "|") != strings.Join(want, "|") {
 		t.Fatalf("found %v, want %v", got, want)
 	}
 }

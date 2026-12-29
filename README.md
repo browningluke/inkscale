@@ -79,21 +79,24 @@ inkscale ~/manga/Series --rm               # delete each original once its upsca
 | `-s, --scale` | 2, 3 or 4 |
 | `-f, --format` | `jxl` (default): JPEG XL pages, encoded with `cjxl`; or `jpg` |
 | `-q, --quality` | JPEG quality for `-f jpg` (default 80) |
-| `-d, --dest` | output folder (default: beside each original) |
+| `-d, --dest` | output folder (default: beside each original). Folders under each path given are kept: `inkscale ~/manga -d out` writes `out/Series/Vol 01 (2x) (…).cbz` |
 | `--rm` | delete each original after its upscale is written. It asks first; `-y` skips the question, and is required when not in a terminal. |
-| `-L, --follow-symlinks` | search symlinked folders and upscale symlinked files |
-| `--dry-run` | list chapters and page counts; change nothing |
+| `-L, --follow-symlinks` | search symlinked folders and upscale symlinked files. Outputs go beside the link, and `--rm` removes the link, not its target |
+| `--dry-run` | list chapters and page counts, and the chapters that would fail before upscaling (no decoder, name clashes); change nothing |
 | `--json` | print results as JSON |
 
 How it behaves:
 
 - **Searching folders:** a chapter is a `.cbz` or `.zip` file, or a folder with images directly
-  inside. Symlinks are skipped unless `-L` is given.
+  inside. Symlinks are skipped unless `-L` is given. macOS and Windows clutter (`__MACOSX/`,
+  `._*`, `.DS_Store`, `Thumbs.db`) is ignored everywhere and left out of the output.
 - **No double work:** chapters whose name already carries an upscale tag (`(2x) (model)`) are
   left out. Chapters whose output already exists are skipped. Re-running on a library only does
   what's new.
 - **Pages:** every page is upscaled and stored as JPEG XL (or JPEG) under its original name
-  (`012.png` → `012.jxl`). ComicInfo.xml and other files are copied unchanged.
+  (`012.png` → `012.jxl`). ComicInfo.xml and other files are copied unchanged, and so are
+  subfolders of a chapter folder (their images upscaled too). GIF, BMP and TIFF pages are
+  decoded by inkscale itself.
 - **Greyscale:** a page without any colour is stored greyscale, which is a few percent smaller.
   Every pixel is checked, so this also catches scans saved as RGB; a single pixel that isn't
   exactly neutral keeps the page in colour, so nothing is lost. The run line shows how many
@@ -105,7 +108,8 @@ How it behaves:
   with `-f jpg`).
 - **Safety:** each chapter is built in a temporary folder and a `.part` file, and moved into
   place only when every page made it. A failure, or Ctrl-C, leaves no output behind and never
-  touches the original. `--rm` deletes the original only after a successful upscale.
+  touches the original. `--rm` deletes the original only after a successful upscale. Two
+  chapters that would get the same output (`v.cbz` and `v (jxl).cbz`) fail the second one only.
 - **Exit code:** 1 if any chapter failed. Errors include realesrgan's own last message.
 
 Chapters run one at a time: realesrgan already uses the whole GPU. Decoding and encoding use
