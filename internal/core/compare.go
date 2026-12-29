@@ -1,11 +1,14 @@
 package core
 
 import (
+	"bytes"
 	"context"
 	_ "embed"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image"
+	"image/png"
 	"net"
 	"net/http"
 	"os"
@@ -266,6 +269,15 @@ func (c *Comparer) decode(ctx context.Context, e *entry) ([]byte, string, error)
 		return b, ct, nil
 	}
 	dec, ok := c.a.Cfg.Decoders[x]
+	if !ok && goDecodes[x] { // TIFF: decoded here, as for the upscale
+		img, _, err := image.Decode(bytes.NewReader(b))
+		if err != nil {
+			return nil, "", err
+		}
+		var buf bytes.Buffer
+		err = (&png.Encoder{CompressionLevel: png.BestSpeed}).Encode(&buf, img)
+		return buf.Bytes(), "image/png", err
+	}
 	if !ok {
 		return nil, "", fmt.Errorf("no decoder for %s pages", x)
 	}

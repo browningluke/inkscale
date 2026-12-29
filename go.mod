@@ -6,6 +6,7 @@ require (
 	github.com/mattn/go-runewidth v0.0.16
 	github.com/schollz/progressbar/v3 v3.19.0
 	github.com/spf13/cobra v1.10.2
+	golang.org/x/image v0.36.0
 	golang.org/x/sync v0.17.0
 	golang.org/x/term v0.28.0
 	gopkg.in/yaml.v3 v3.0.1
