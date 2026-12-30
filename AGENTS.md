@@ -59,6 +59,10 @@ Errors are plain `error`s returned up to `main`, which prints them and exits 1 (
 - Prefer the stdlib. Don't add a dependency for something a few lines can do.
 - Tests: `core` fakes realesrgan by re-executing the test binary (`INKSCALE_FAKE`; see `TestMain`) and fakes decoders with `sh -c`. Run `make test` before committing.
 
+## Releasing
+
+Every time you tag or release a version (`vX.Y.Z`), also open a PR on the Homebrew tap, [browningluke/homebrew-tap](https://github.com/browningluke/homebrew-tap). The PR bumps `Formula/inkscale.rb`: set `tag:` to the new tag and `revision:` to the commit it points to (`git rev-parse vX.Y.Z^{commit}`). Run `brew style Formula/` before pushing. Merge the PR once the tap's CI passes on macOS and Linux.
+
 ## Keeping This File Up-to-Date
 
 Update this file when you change the build, config loading, the output naming or the pipeline, or when you add an extension point. Stale instructions are worse than none.
